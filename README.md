@@ -9,6 +9,17 @@ Test ve ölçüm verisini açıp görselleştiren Windows masaüstü uygulaması
 - Birden çok dosya, kanal arama, çizgi grafik, zoom ve kaydırma
 - Formülle yeni kanal (`Hesap → Yeni hesap`, Ctrl+H), birim kontrolü, motor hesabı şablonları
 - Kanala standart ad ve eksik birim tanımlama (kanala sağ tık)
+- Alt alta paneller (ortak X ekseni), layout kaydetme ve başka ölçüme uygulama
+- PDF/PNG/SVG rapor; bir klasördeki tüm ölçümlere toplu rapor ve işlem günlüğü
+- Python script penceresi (`np`, `channel()`, `add()`). Script tam yetkiyle çalışır: yalnız güvendiğiniz kodu çalıştırın.
+
+## Komut satırından toplu rapor
+
+```
+olcum-analiz.exe --layout duzen.layout.json --batch C:\olcumler --out C:\raporlar
+```
+
+Çıkış kodu: 0 başarılı, 1 bazı dosyalar hatalı veya eksik, 2 işlem başlamadı.
 
 ## Kurulum (Windows)
 

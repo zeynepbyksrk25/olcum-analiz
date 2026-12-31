@@ -102,16 +102,21 @@ def _compute(source, text, unit):
     return formula.evaluate(text, inputs, unit)
 
 
-def calculate(source, name, text, unit=""):
-    """Formülü hesaplar, sonucu kaynağa yeni kanal olarak ekler."""
+def add_channel(source, name, x, y, unit=""):
     name = name.strip()
     if not name or any(name in (c.name, c.alias) for c in source.channels):
-        raise ValueError("Yeni kanal için kullanılmayan bir ad verin.")
-    x, y, result_unit = _compute(source, text, unit)
-    channel = Channel(name, result_unit, ("calc", name))
+        raise ValueError(f"Yeni kanal için kullanılmayan bir ad verin: '{name}'")
+    channel = Channel(name, unit, ("calc", name))
     source.computed[name] = (x, y)
-    source.formulas[name] = (text, unit)
     source.channels.append(channel)
+    return channel
+
+
+def calculate(source, name, text, unit=""):
+    """Formülü hesaplar, sonucu kaynağa yeni kanal olarak ekler."""
+    x, y, result_unit = _compute(source, text, unit)
+    channel = add_channel(source, name, x, y, result_unit)
+    source.formulas[channel.name] = (text, unit)
     return channel
 
 
@@ -235,6 +240,7 @@ class CsvSource:
         units = json.loads(schema.metadata[b"units"])
         self.channels = [Channel(n, units.get(n, ""), n) for n in schema.names]
         self.x_name = x_name
+        self.options = options
         self.computed, self.formulas = {}, {}
 
     def read(self, channel: Channel):
