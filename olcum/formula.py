@@ -37,6 +37,54 @@ def parse_unit(text):
         raise ValueError(f"Birim tanınmadı: '{text}'") from None
 
 
+def align(base_x, x, y, name):
+    """y'yi base_x eksenine doğrusal hizalar; aralık dışı NaN olur."""
+    if np.array_equal(x, base_x):
+        return y
+    if not np.all(np.diff(x) >= 0):
+        raise ValueError(f"'{name}' ekseni artan değil, hizalanamaz.")
+    return np.interp(base_x, x, y, left=np.nan, right=np.nan)
+
+
+def _butter(kind, y, cutoffs, x, x_unit):
+    from scipy.signal import butter, sosfiltfilt  # yavaş yüklenir
+
+    steps = np.diff(x)
+    if len(y) <= 27 or steps.min() <= 0 or np.ptp(steps) > 0.01 * np.median(steps):
+        raise ValueError("Filtre için eşit aralıklı, artan eksen ve en az 28 örnek gerekir.")
+    if not np.all(np.isfinite(y.magnitude)):
+        raise ValueError("Filtre eksik değer (NaN) içeren kanala uygulanamaz.")
+    unit = parse_unit(x_unit)
+    step = registry().Quantity(float(np.median(steps)), unit)
+    seconds = step.magnitude if step.dimensionless else step.to("s").magnitude
+    rate = 1 / seconds
+    if not all(0 < c < rate / 2 for c in cutoffs) or list(cutoffs) != sorted(set(cutoffs)):
+        raise ValueError(f"Kesim frekansı 0 ile {rate / 2:g} Hz arasında ve artan sırada olmalı.")
+    sos = butter(4, cutoffs[0] if len(cutoffs) == 1 else cutoffs, kind, fs=rate, output="sos")
+    return registry().Quantity(sosfiltfilt(sos, y.magnitude), y.units)
+
+
+def _window(y, n):
+    if n != int(n) or not 1 <= n <= len(y):
+        raise ValueError(f"Pencere 1 ile {len(y)} arasında tam sayı olmalı.")
+    kernel = np.ones(int(n))
+    full = len(y)
+    start = (int(n) - 1) // 2
+    count = np.convolve(np.ones(full), kernel)[start : start + full]
+    return lambda values: np.convolve(values, kernel)[start : start + full] / count
+
+
+def _movavg(y, n):
+    return registry().Quantity(_window(y, n)(y.magnitude), y.units)
+
+
+def _movstd(y, n):
+    mean = _window(y, n)
+    centred = y.magnitude - np.nanmean(y.magnitude)
+    variance = mean(centred**2) - mean(centred) ** 2
+    return registry().Quantity(np.sqrt(np.maximum(variance, 0)), y.units)
+
+
 def _derivative(y, x):
     return np.gradient(y.magnitude, x.magnitude) * (y.units / x.units)
 
@@ -50,7 +98,8 @@ FUNCTIONS = {
     "abs": (1, np.abs), "sqrt": (1, np.sqrt), "exp": (1, np.exp), "log": (1, np.log),
     "log10": (1, np.log10), "sin": (1, np.sin), "cos": (1, np.cos), "tan": (1, np.tan),
     "min": (2, np.minimum), "max": (2, np.maximum), "where": (3, np.where),
-    "cumsum": (1, np.cumsum), "ddt": (1, None), "integral": (1, None), "q": (2, None),
+    "cumsum": (1, np.cumsum), "keep": (2, None), "movavg": (2, None), "movstd": (2, None),
+    "lowpass": (2, None), "highpass": (2, None), "bandpass": (3, None), "ddt": (1, None), "integral": (1, None), "q": (2, None),
 }
 BINARY = {
     ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
@@ -89,7 +138,7 @@ def parse(text):
 def _check(node, channels):
     if isinstance(node, ast.Constant) and type(node.value) in (int, float):
         return
-    if isinstance(node, ast.Name) and (node.id in channels or node.id == "pi"):
+    if isinstance(node, ast.Name) and (node.id in channels or node.id in ("pi", "nan")):
         return
     if isinstance(node, ast.BinOp) and type(node.op) in BINARY:
         children = [node.left, node.right]
@@ -122,14 +171,10 @@ def evaluate(text, channels, unit=""):
     tree, names = parse(text)
     Q = registry().Quantity
     base_x, _, _, x_unit = channels[names[0]]
-    values = {"pi": np.pi}
+    values = {"pi": np.pi, "nan": np.nan}
     for i, name in enumerate(names):
         x, y, y_unit, _ = channels[name]
-        if not np.array_equal(x, base_x):
-            if not np.all(np.diff(x) >= 0):
-                raise ValueError(f"'{name}' ekseni artan değil, hizalanamaz.")
-            y = np.interp(base_x, x, y, left=np.nan, right=np.nan)
-        values[f"__c{i}"] = Q(y, parse_unit(y_unit))
+        values[f"__c{i}"] = Q(align(base_x, x, y, name), parse_unit(y_unit))
 
     def walk(node):
         if isinstance(node, ast.Constant):
@@ -149,6 +194,22 @@ def evaluate(text, channels, unit=""):
         if name == "q":
             return Q(walk(node.args[0]), parse_unit(node.args[1].value))
         args = [walk(a) for a in node.args]
+        if name == "keep":
+            y = Q(args[0])
+            return Q(np.where(np.asarray(getattr(args[1], "magnitude", args[1]), bool), y.magnitude, np.nan), y.units)
+        if name in ("lowpass", "highpass", "bandpass", "movavg", "movstd"):
+            y = Q(args[0])
+            if np.ndim(y.magnitude) != 1:
+                raise ValueError(f"{name}() ilk değer olarak kanal alır.")
+            unit = "Hz" if name.endswith("pass") else ""
+            params = [a.to(unit or "dimensionless").magnitude if isinstance(a, Q) else a for a in args[1:]]
+            if not all(np.ndim(p) == 0 for p in params):
+                raise ValueError(f"{name}() ayarları sabit sayı olmalı.")
+            if name == "movavg":
+                return _movavg(y, params[0])
+            if name == "movstd":
+                return _movstd(y, params[0])
+            return _butter(name, y, params, base_x, x_unit)
         if name in ("ddt", "integral"):
             fn = _derivative if name == "ddt" else _integral
             return fn(Q(args[0]), Q(base_x, parse_unit(x_unit)))
@@ -164,6 +225,10 @@ def evaluate(text, channels, unit=""):
         raise ValueError(f"Birim uyuşmuyor: {e.units1} ile {e.units2}") from None
     except (pint.errors.OffsetUnitCalculusError, OverflowError, TypeError) as e:
         raise ValueError(f"Hesaplanamadı: {e}") from None
+    except ValueError as e:
+        if "Cannot compare" not in str(e):
+            raise
+        raise ValueError('Birimli değer düz sayıyla karşılaştırılamaz; örnek: [t] < q(2, "s")') from None
     y = np.asarray(result.magnitude, dtype=np.float64)
     if y.shape != base_x.shape:
         raise ValueError("Sonuç bir kanal değil.")

@@ -2,10 +2,12 @@
 
 import csv
 import hashlib
+import itertools
 import json
 import os
 import re
 from dataclasses import astuple, dataclass, replace
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +18,8 @@ import pyarrow.parquet as pq
 from . import formula
 
 MDF_SUFFIXES = {".mf4", ".mdf", ".dat"}
+TABLE_SUFFIXES = {".csv", ".txt", ".xlsx", ".parquet"}
+EXCEL_MAX_ROWS = 1_048_576
 
 
 @dataclass
@@ -25,6 +29,7 @@ class CsvOptions:
     header_row: int = 1  # 1'den başlar
     unit_row: bool = False
     encoding: str = "utf-8"
+    sheet: str = ""  # Excel sayfası; boşsa ilk sayfa
 
 
 @dataclass(frozen=True)
@@ -139,6 +144,67 @@ def recalculate(source):
     return errors
 
 
+def stats(x, y, low=-np.inf, high=np.inf):
+    """[low, high] X aralığındaki sonlu değerlerin istatistiği."""
+    values = y[(x >= low) & (x <= high) & np.isfinite(y)]
+    if not values.size:
+        return None
+    p5, p50, p95 = np.percentile(values, [5, 50, 95])
+    return {"min": values.min(), "maks": values.max(), "ortalama": values.mean(),
+            "std": values.std(), "P5": p5, "P50": p50, "P95": p95, "adet": values.size}
+
+
+def export(source, channels, path):
+    """Kanalları ilk kanalın eksenine hizalayıp CSV, Excel veya Parquet yazar."""
+    path = Path(path)
+    suffix = path.suffix.lower()
+    if suffix not in (".csv", ".xlsx", ".parquet"):
+        raise ValueError("Uzantı .csv, .xlsx veya .parquet olmalı.")
+    if path.resolve() == source.path.resolve():
+        raise ValueError("Kaynak dosyanın üzerine yazılamaz.")
+    x_name = getattr(source, "x_name", None)
+    channels = [c for c in channels if c.key != x_name]
+    if not channels:
+        raise ValueError("Dışa aktarılacak kanal yok.")
+    base_x = read(source, channels[0])[0]
+    names = [x_name or ("Zaman" if isinstance(source, MdfSource) else "Satır")]
+    units, columns = [x_unit(source)], [base_x]
+    for channel in channels:
+        x, y = read(source, channel)
+        columns.append(formula.align(base_x, x, y, channel.label))
+        name, n = channel.label, 2
+        while name in names:
+            name, n = f"{channel.label} ({n})", n + 1
+        names.append(name)
+        units.append(channel.unit)
+    table = pa.table([pa.array(v, from_pandas=True) for v in columns], names=names)  # NaN -> boş
+    part = path.with_name(path.name + ".part")
+    try:
+        if suffix == ".parquet":
+            pq.write_table(table.replace_schema_metadata({"units": json.dumps(dict(zip(names, units)))}), part)
+        elif suffix == ".csv":
+            with open(part, "w", encoding="utf-8", newline="") as f:
+                csv.writer(f, lineterminator="\n").writerows([names, units])
+            with open(part, "ab") as f:
+                pacsv.write_csv(table, f, pacsv.WriteOptions(include_header=False))
+        else:
+            from openpyxl import Workbook
+
+            if table.num_rows > EXCEL_MAX_ROWS - 2:
+                raise ValueError("Excel en çok 1 048 574 satır alır; CSV veya Parquet seçin.")
+            book = Workbook(write_only=True)
+            sheet = book.create_sheet("Veri")
+            sheet.append(names)
+            sheet.append(units)
+            for batch in table.to_batches(50_000):
+                for row in zip(*(column.to_pylist() for column in batch.columns)):
+                    sheet.append(row)
+            book.save(part)
+        os.replace(part, path)
+    finally:
+        part.unlink(missing_ok=True)
+
+
 def cache_dir() -> Path:
     base = os.environ.get("LOCALAPPDATA") or Path.home() / ".cache"
     return Path(base) / "olcum-analiz" / "cache"
@@ -152,6 +218,8 @@ def _read_lines(path, encoding, count):
 
 def guess_options(path) -> CsvOptions:
     """İçe aktarma penceresinin varsayılanları; kullanıcı değiştirebilir."""
+    if Path(path).suffix.lower() in (".xlsx", ".parquet"):
+        return CsvOptions()
     encoding = "utf-8"
     try:
         lines = _read_lines(path, encoding, 50)
@@ -164,13 +232,42 @@ def guess_options(path) -> CsvOptions:
     return CsvOptions(delimiter, "," if decimal_comma else ".", encoding=encoding)
 
 
+def excel_sheets(path):
+    from openpyxl import load_workbook
+
+    book = load_workbook(path, read_only=True)
+    try:
+        return book.sheetnames
+    finally:
+        book.close()
+
+
+def _excel_rows(path, sheet):
+    from openpyxl import load_workbook
+
+    book = load_workbook(path, read_only=True, data_only=True)
+    try:
+        yield from (book[sheet] if sheet else book.worksheets[0]).iter_rows(values_only=True)
+    finally:
+        book.close()
+
+
 def column_names(path, options: CsvOptions):
     """Başlık satırından benzersiz kanal adları ve birimleri döndürür."""
+    suffix = Path(path).suffix.lower()
+    if suffix == ".parquet":
+        schema = pq.read_schema(path)
+        units = json.loads((schema.metadata or {}).get(b"units", b"{}"))
+        return schema.names, {n: units.get(n, "") for n in schema.names}
     needed = options.header_row + options.unit_row
-    lines = _read_lines(path, options.encoding, needed)
-    if len(lines) < needed:
+    if suffix == ".xlsx":
+        rows = list(itertools.islice(_excel_rows(path, options.sheet), needed))
+        rows = [["" if v is None else str(v) for v in row] for row in rows]
+    else:
+        rows = list(csv.reader(_read_lines(path, options.encoding, needed), delimiter=options.delimiter))
+    if len(rows) < needed:
         raise ValueError(f"Dosyada {needed} başlık satırı yok.")
-    rows = list(csv.reader(lines[options.header_row - 1 :], delimiter=options.delimiter))
+    rows = rows[options.header_row - 1 :]
     names = []
     for i, raw in enumerate(rows[0], 1):
         name = base = raw.strip() or f"Kanal {i}"
@@ -183,12 +280,73 @@ def column_names(path, options: CsvOptions):
     return names, dict(zip(names, units))
 
 
-def csv_to_parquet(path, options: CsvOptions) -> Path:
-    """CSV'yi parça parça Parquet'e çevirir; dosya belleğe tümüyle alınmaz."""
+def _cache_path(path, options) -> Path:
     stat = os.stat(path)
     key = f"{Path(path).resolve()}|{stat.st_size}|{stat.st_mtime_ns}|{astuple(options)}"
     # shortcut: önbellek kendiliğinden temizlenmez, disk sorun olunca boyut sınırı ekle.
-    dest = cache_dir() / f"{hashlib.sha256(key.encode()).hexdigest()}.parquet"
+    return cache_dir() / f"{hashlib.sha256(key.encode()).hexdigest()}.parquet"
+
+
+def excel_to_parquet(path, options: CsvOptions) -> Path:
+    dest = _cache_path(path, options)
+    if dest.exists():
+        return dest
+    names, units = column_names(path, options)
+    first = options.header_row + options.unit_row
+    rows = enumerate(itertools.islice(_excel_rows(path, options.sheet), first, None), first + 1)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_suffix(f".{os.getpid()}.part")
+    writer = schema = None
+    try:
+        while True:
+            chunk = list(itertools.islice(rows, 50_000))
+            data = []
+            for number, row in chunk:
+                if any(v is not None for v in row[len(names) :]):
+                    raise ValueError(f"Satır {number}: başlıktan fazla sütun var.")
+                row = list(row[: len(names)])
+                if any(v is not None for v in row):  # boş satırlar atlanır
+                    data.append((number, row + [None] * (len(names) - len(row))))
+            if writer is None:
+                fields = []
+                for i, name in enumerate(names):
+                    kinds = {type(row[i]) for _, row in data if row[i] is not None}
+                    if kinds <= {int, float, bool}:
+                        kind = pa.float64()
+                    elif kinds == {datetime}:
+                        kind = pa.timestamp("us")
+                    else:
+                        kind = pa.string()
+                    fields.append(pa.field(name, kind))
+                schema = pa.schema(fields, metadata={"units": json.dumps(units)})
+                writer = pq.ParquetWriter(part, schema)
+            if data:
+                arrays = []
+                for i, field in enumerate(schema):
+                    values = [row[i] for _, row in data]
+                    if pa.types.is_string(field.type):
+                        values = [None if v is None else str(v) for v in values]
+                    try:
+                        arrays.append(pa.array(values, field.type))
+                    except (pa.ArrowException, TypeError, ValueError):
+                        wanted = (int, float) if pa.types.is_floating(field.type) else datetime
+                        bad = next(n for n, row in data if row[i] is not None and not isinstance(row[i], wanted))
+                        raise ValueError(f"Satır {bad}, '{field.name}': beklenmeyen değer türü.") from None
+                writer.write_batch(pa.record_batch(arrays, schema=schema))
+            if not chunk:
+                break
+        writer.close()
+        os.replace(part, dest)
+    finally:
+        if writer:
+            writer.close()
+        part.unlink(missing_ok=True)
+    return dest
+
+
+def csv_to_parquet(path, options: CsvOptions) -> Path:
+    """CSV'yi parça parça Parquet'e çevirir; dosya belleğe tümüyle alınmaz."""
+    dest = _cache_path(path, options)
     if dest.exists():
         return dest
 
@@ -233,11 +391,17 @@ def _to_float(values, name):
 
 
 class CsvSource:
+    """Tablo dosyaları: CSV/TXT, Excel ve Parquet."""
+
     def __init__(self, path, options: CsvOptions, x_name: str | None = None):
         self.path = Path(path)
-        self._parquet = csv_to_parquet(path, options)
+        suffix = self.path.suffix.lower()
+        if suffix == ".parquet":
+            self._parquet = self.path
+        else:
+            self._parquet = (excel_to_parquet if suffix == ".xlsx" else csv_to_parquet)(path, options)
         schema = pq.read_schema(self._parquet)
-        units = json.loads(schema.metadata[b"units"])
+        units = json.loads((schema.metadata or {}).get(b"units", b"{}"))
         self.channels = [Channel(n, units.get(n, ""), n) for n in schema.names]
         self.x_name = x_name
         self.options = options
@@ -248,7 +412,10 @@ class CsvSource:
         table = pq.read_table(self._parquet, columns=wanted)
 
         def column(name):
-            return _to_float(table[name].to_numpy(), name)
+            values = table[name].to_numpy()
+            if values.dtype.kind == "M":  # tarih-saat: ilk örnekten itibaren saniye
+                values = (values - values[:1]) / np.timedelta64(1, "s")
+            return _to_float(values, name)
 
         y = column(channel.key)
         x = column(self.x_name) if self.x_name else np.arange(len(y), dtype=np.float64)

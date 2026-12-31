@@ -4,7 +4,7 @@ Test ve ölçüm verisini açıp görselleştiren Windows masaüstü uygulaması
 
 ## Şu an yapabildikleri
 
-- MDF 3/4 (`.mf4`, `.mdf`, `.dat`) ve CSV/TXT açma
+- MDF 3/4 (`.mf4`, `.mdf`, `.dat`), CSV/TXT, Excel (`.xlsx`) ve Parquet açma
 - CSV için ayraç, ondalık işareti, başlık/birim satırı, kodlama ve X ekseni seçimi
 - Birden çok dosya, kanal arama, çizgi grafik, zoom ve kaydırma
 - Formülle yeni kanal (`Hesap → Yeni hesap`, Ctrl+H), birim kontrolü, motor hesabı şablonları
@@ -12,6 +12,23 @@ Test ve ölçüm verisini açıp görselleştiren Windows masaüstü uygulaması
 - Alt alta paneller (ortak X ekseni), layout kaydetme ve başka ölçüme uygulama
 - PDF/PNG/SVG rapor; bir klasördeki tüm ölçümlere toplu rapor ve işlem günlüğü
 - Python script penceresi (`np`, `channel()`, `add()`). Script tam yetkiyle çalışır: yalnız güvendiğiniz kodu çalıştırın.
+
+## Analiz
+
+- Dışa aktarma: grafikteki kanallar CSV, Excel veya Parquet olarak (`Dosya → Dışa aktar`)
+- İmleçler A/B (Ctrl+I), görünen aralığın istatistiği, XY / saçılım / histogram, sağ Y ekseni
+- Uygulama düzgün kapanmazsa sonraki açılışta oturum geri yüklenebilir
+
+## Formül işlevleri
+
+| İşlev | Örnek |
+| --- | --- |
+| Filtre (4. derece Butterworth, sıfır faz) | `lowpass([p], 50)`, `highpass([p], 5)`, `bandpass([p], 10, 200)` |
+| Hareketli ortalama / sapma (örnek sayısı) | `movavg([n], 100)`, `movstd([n], 100)` |
+| Koşulla ayıklama | `keep([n], movstd([n], 100) < q(10, "rpm"))` |
+| Diğer | `abs sqrt exp log log10 sin cos tan min max where cumsum ddt integral q pi nan` |
+
+Birimi olan bir kanalı sayıyla karşılaştırırken birim verin: `[t] < q(2, "s")`.
 
 ## Komut satırından toplu rapor
 

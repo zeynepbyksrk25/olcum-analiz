@@ -29,11 +29,15 @@ def render(panels, path, sources):
     figure = Figure(figsize=(11.69, max(8.27, 3 * len(panels))), layout="constrained")
     axes = figure.subplots(len(panels), 1, sharex=True, squeeze=False)[:, 0]
     for axis, panel in zip(axes, panels):
-        for label, x, y in panel:
+        twin, handles = None, []
+        for number, (label, x, y, *right) in enumerate(panel):
             x, y = envelope(x, y)
-            axis.plot(x, y, linewidth=0.8, label=label)
+            target = axis
+            if right and right[0]:
+                target = twin = twin or axis.twinx()
+            handles += target.plot(x, y, linewidth=0.8, label=label, color=f"C{number % 10}")
         axis.grid(alpha=0.3)
-        axis.legend(loc="upper right", fontsize=8)
+        (twin or axis).legend(handles=handles, loc="upper right", fontsize=8)
     lines = [f"Kaynak: {s.path}" for s in sources]
     lines += [f"{n} = {t}" + (f" [{u}]" if u else "") for s in sources for n, (t, u) in s.formulas.items()]
     lines.append(f"Oluşturma: {datetime.now():%Y-%m-%d %H:%M}")
@@ -55,10 +59,11 @@ def batch(folder, data, out, channel_map=None):
     channel_map = channel_map or core.ChannelMap()
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    suffixes = core.MDF_SUFFIXES | {".csv", ".txt"}
+    suffixes = core.MDF_SUFFIXES | core.TABLE_SUFFIXES
     files = sorted(
         p for p in Path(folder).iterdir()
-        if p.is_file() and p.suffix.lower() in suffixes and p.name != "rapor_gunlugu.txt"
+        if p.is_file() and p.suffix.lower() in suffixes and p.name != "rapor_gunlugu.txt" and not p.name.startswith("~$")  # Excel kilit dosyası
+    
     )
     log, errors, count = [], [], 0
     for path in files:
@@ -66,7 +71,12 @@ def batch(folder, data, out, channel_map=None):
         try:
             source = layout.open_source(path, data, channel_map)
             panels, problems = layout.apply(source, data)
-            curves = [[(label(source, c), *core.read(source, c)) for c in panel] for panel in panels]
+            right = data.get("right", [])
+            curves = [
+                [(label(source, c), *core.read(source, c), c.label in (right[i] if i < len(right) else []))
+                 for c in panel]
+                for i, panel in enumerate(panels)
+            ]
             render(curves, out / f"{path.name}.pdf", [source])
             count += 1
             errors += [f"{path.name}: {p}" for p in problems]

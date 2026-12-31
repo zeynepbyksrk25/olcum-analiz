@@ -14,19 +14,20 @@ VERSION = 1
 
 
 def build(panels, sources):
-    """panels: panel başına (kaynak, kanal) listesi."""
+    """panels: panel başına (kaynak, kanal) veya (kaynak, kanal, sağ_eksen) listesi."""
     formulas = {}
     for source in sources:
         for name, (text, unit) in source.formulas.items():
             formulas.setdefault(name, {"name": name, "formula": text, "unit": unit})
-    used = [s for panel in panels for s, _ in panel] + list(sources)
+    used = [entry[0] for panel in panels for entry in panel] + list(sources)
     csv = next((s for s in used if isinstance(s, core.CsvSource)), None)
     return {
         "version": VERSION,
         "csv": asdict(csv.options) if csv else None,
         "x_name": csv.x_name if csv else None,
         "formulas": list(formulas.values()),
-        "plots": [list(dict.fromkeys(c.label for _, c in panel)) for panel in panels],
+        "plots": [list(dict.fromkeys(e[1].label for e in panel)) for panel in panels],
+        "right": [list(dict.fromkeys(e[1].label for e in panel if len(e) > 2 and e[2])) for panel in panels],
     }
 
 
@@ -44,7 +45,7 @@ def load(path):
             raise ValueError("Layout daha yeni bir sürümle kaydedilmiş.")
         if data["csv"] is not None:
             core.CsvOptions(**data["csv"])
-        assert all(isinstance(n, str) for panel in data["plots"] for n in panel)
+        assert all(isinstance(n, str) for key in ("plots", "right") for panel in data.get(key, []) for n in panel)
         assert all(isinstance(f[k], str) for f in data["formulas"] for k in ("name", "formula", "unit"))
     except (KeyError, TypeError, AssertionError, json.JSONDecodeError, UnicodeDecodeError):
         raise ValueError(f"Geçerli bir layout dosyası değil: {Path(path).name}") from None
