@@ -33,6 +33,7 @@ def test_check_channel_draws_curve(tmp_path, monkeypatch):
     assert not window.curves
     window.plot.setXRange(0.4, 0.5)
     check(1)  # yeni kanal zoom sonrası tüm veriyi gösterir
+    window.grab()  # görünüm aralığı çizimde güncellenir
     low, high = window.plot.viewRange()[0]
     assert low <= 0 and high >= 1
     window.close()
