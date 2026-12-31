@@ -2,6 +2,7 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
@@ -37,3 +38,18 @@ def test_check_channel_draws_curve(tmp_path, monkeypatch):
     low, high = window.plot.viewRange()[0]
     assert low <= 0 and high >= 1
     window.close()
+
+
+def test_autorange_restores_full_data_after_zoom():
+    qt = QApplication.instance() or QApplication([])
+    plot = app.pg.PlotWidget()
+    plot.resize(800, 500)
+    plot.show()
+    x = np.arange(1e6)
+    plot.addItem(app.Curve(x, np.sin(x / 1e5)))
+    plot.setXRange(1000, 2000)
+    plot.grab()
+    plot.autoRange()
+    qt.processEvents()
+    low, high = plot.viewRange()[0]
+    assert low <= 0 and high >= x[-1]

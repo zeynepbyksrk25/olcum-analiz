@@ -104,6 +104,26 @@ class Worker(QThread):
             self.done.emit(result)
 
 
+class Curve(pg.PlotDataItem):
+    """clipToView açıkken pyqtgraph sınırları yalnız görünen parçadan alır ve
+    "tümünü göster" bozulur; sınırlar burada verinin tamamından hesaplanır."""
+
+    def __init__(self, x, y, **kwargs):
+        super().__init__(**kwargs)
+        self.bounds = []
+        for values in (x, y):
+            values = values[np.isfinite(values)]
+            self.bounds.append((values.min(), values.max()) if values.size else (None, None))
+        # Ekran kadar min/max örnek çizilir, ani tepeler kaybolmaz.
+        # shortcut: NaN içeren aralık grafikte boşluk olur, sorun olursa kendi seyreltmemizi yaz.
+        self.setDownsampling(auto=True, method="peak")
+        self.setClipToView(bool(np.all(np.diff(x) >= 0)))  # yalnız artan X'te geçerli
+        self.setData(x, y)
+
+    def dataBounds(self, ax, frac=1.0, orthoRange=None):
+        return self.bounds[ax]
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -240,13 +260,9 @@ class MainWindow(QMainWindow):
         def done(xy):
             x, y = xy
             unit = f" [{channel.unit}]" if channel.unit else ""
-            curve = self.plot.plot(name=f"{channel.name}{unit} – {source.path.name}", pen=pg.intColor(self.color_index))
+            curve = Curve(x, y, name=f"{channel.name}{unit} – {source.path.name}", pen=pg.intColor(self.color_index))
             self.color_index += 1
-            # Ekran kadar min/max örnek çizilir, ani tepeler kaybolmaz.
-            # shortcut: NaN içeren aralık grafikte boşluk olur, sorun olursa kendi seyreltmemizi yaz.
-            curve.setDownsampling(auto=True, method="peak")
-            curve.setClipToView(bool(np.all(np.diff(x) >= 0)))  # yalnız artan X'te geçerli
-            curve.setData(x, y)
+            self.plot.addItem(curve)
             self.curves[key] = curve
             # autoRange() kırpılmış veriye bakar; zoom sonrası tüm veriyi göstermez.
             self.plot.enableAutoRange()
