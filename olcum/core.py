@@ -5,13 +5,15 @@ import hashlib
 import json
 import os
 import re
-from dataclasses import astuple, dataclass
+from dataclasses import astuple, dataclass, replace
 from pathlib import Path
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.csv as pacsv
 import pyarrow.parquet as pq
+
+from . import formula
 
 MDF_SUFFIXES = {".mf4", ".mdf", ".dat"}
 
@@ -29,7 +31,107 @@ class CsvOptions:
 class Channel:
     name: str
     unit: str
-    key: object  # CSV: sütun adı, MDF: (grup, indeks)
+    key: object  # CSV: sütun adı, MDF: (grup, indeks), hesap: ("calc", ad)
+    alias: str = ""  # eşleme tablosundaki standart ad
+
+    @property
+    def label(self):
+        return self.alias or self.name
+
+
+class ChannelMap:
+    """Dosyadaki kanal adı -> standart ad ve eksik birim. Tüm dosyalarda geçerlidir."""
+
+    def __init__(self, path=None):
+        base = os.environ.get("APPDATA") or Path.home() / ".config"
+        self.path = Path(path or Path(base) / "olcum-analiz" / "kanallar.json")
+        try:
+            self.entries = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            self.entries = {}
+        except ValueError:  # bozuk dosya uygulamayı durdurmaz; incelenebilsin diye saklanır
+            os.replace(self.path, self.path.with_suffix(".bozuk"))
+            self.entries = {}
+
+    def apply(self, channel: Channel) -> Channel:
+        entry = self.entries.get(channel.name, {})
+        # Dosyadaki birim hiçbir zaman ezilmez; yalnız boşsa doldurulur.
+        return replace(channel, alias=entry.get("alias", ""), unit=channel.unit or entry.get("unit", ""))
+
+    def set(self, name, field, value):
+        entry = self.entries.setdefault(name, {})
+        entry[field] = value.strip()
+        if not entry[field]:
+            del entry[field]
+        if not entry:
+            del self.entries[name]
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        part = self.path.with_suffix(".part")
+        part.write_text(json.dumps(self.entries, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(part, self.path)
+
+
+def find_channel(source, name) -> Channel:
+    matches = [c for c in source.channels if c.alias == name] or [c for c in source.channels if c.name == name]
+    if len(matches) != 1:
+        problem = "bulunamadı" if not matches else "birden çok kez var"
+        raise ValueError(f"'{name}' kanalı {problem}: {source.path.name}")
+    return matches[0]
+
+
+def x_unit(source) -> str:
+    if isinstance(source, MdfSource):
+        return "s"
+    return next((c.unit for c in source.channels if c.name == source.x_name), "")
+
+
+def read(source, channel: Channel):
+    if isinstance(channel.key, tuple) and channel.key[0] == "calc":
+        result = source.computed[channel.key[1]]
+        if isinstance(result, ValueError):
+            raise result
+        return result
+    return source.read(channel)
+
+
+def _compute(source, text, unit):
+    inputs = {}
+    for used in formula.parse(text)[1]:
+        channel = find_channel(source, used)
+        inputs[used] = (*read(source, channel), channel.unit, x_unit(source))
+    return formula.evaluate(text, inputs, unit)
+
+
+def calculate(source, name, text, unit=""):
+    """Formülü hesaplar, sonucu kaynağa yeni kanal olarak ekler."""
+    name = name.strip()
+    if not name or any(name in (c.name, c.alias) for c in source.channels):
+        raise ValueError("Yeni kanal için kullanılmayan bir ad verin.")
+    x, y, result_unit = _compute(source, text, unit)
+    channel = Channel(name, result_unit, ("calc", name))
+    source.computed[name] = (x, y)
+    source.formulas[name] = (text, unit)
+    source.channels.append(channel)
+    return channel
+
+
+def recalculate(source):
+    """Girdi birimi değişince hesapları oluşturma sırasıyla yeniler. Hata iletilerini döndürür.
+
+    Hesaplanamayan kanal eski değeriyle kalmaz; okunduğunda hata verir.
+    """
+    errors = []
+    for name, (text, unit) in source.formulas.items():
+        try:
+            x, y, result_unit = _compute(source, text, unit)
+        except ValueError as e:
+            source.computed[name] = ValueError(f"'{name}': {e}")
+            errors.append(str(source.computed[name]))
+            continue
+        source.computed[name] = (x, y)
+        index = next(i for i, c in enumerate(source.channels) if c.key == ("calc", name))
+        source.channels[index] = replace(source.channels[index], unit=result_unit)
+    return errors
 
 
 def cache_dir() -> Path:
@@ -133,6 +235,7 @@ class CsvSource:
         units = json.loads(schema.metadata[b"units"])
         self.channels = [Channel(n, units.get(n, ""), n) for n in schema.names]
         self.x_name = x_name
+        self.computed, self.formulas = {}, {}
 
     def read(self, channel: Channel):
         wanted = [channel.key] + ([self.x_name] if self.x_name not in (None, channel.key) else [])
@@ -157,6 +260,7 @@ class MdfSource:
 
         self.path = Path(path)
         self._mdf = MDF(path)
+        self.computed, self.formulas = {}, {}
         self.channels = []
         for g, group in enumerate(self._mdf.groups):
             master = self._mdf.masters_db.get(g)

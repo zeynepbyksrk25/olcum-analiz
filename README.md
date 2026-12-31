@@ -7,6 +7,8 @@ Test ve ölçüm verisini açıp görselleştiren Windows masaüstü uygulaması
 - MDF 3/4 (`.mf4`, `.mdf`, `.dat`) ve CSV/TXT açma
 - CSV için ayraç, ondalık işareti, başlık/birim satırı, kodlama ve X ekseni seçimi
 - Birden çok dosya, kanal arama, çizgi grafik, zoom ve kaydırma
+- Formülle yeni kanal (`Hesap → Yeni hesap`, Ctrl+H), birim kontrolü, motor hesabı şablonları
+- Kanala standart ad ve eksik birim tanımlama (kanala sağ tık)
 
 ## Kurulum (Windows)
 

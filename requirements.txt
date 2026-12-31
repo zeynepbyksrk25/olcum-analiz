@@ -3,3 +3,4 @@ pyqtgraph==0.14.0
 numpy==2.5.3
 pyarrow==27.0.0
 asammdf==8.8.35
+pint==0.26.2

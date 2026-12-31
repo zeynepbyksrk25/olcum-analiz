@@ -15,7 +15,7 @@ jobs:
           python-version: "3.13"
       - run: pip install -r requirements.txt pytest pyinstaller
       - run: python -m pytest -q
-      - run: pyinstaller --noconfirm --windowed --name olcum-analiz --collect-submodules asammdf.blocks --collect-data asammdf run.py
+      - run: pyinstaller --noconfirm --windowed --name olcum-analiz --collect-submodules asammdf.blocks --collect-data asammdf --collect-data pint --copy-metadata pint run.py
       - name: Paketlenmis exe duman testi
         shell: pwsh
         run: |

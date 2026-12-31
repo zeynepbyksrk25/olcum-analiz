@@ -1,4 +1,5 @@
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -13,7 +14,10 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
+    QInputDialog,
+    QLabel,
     QLineEdit,
+    QListWidget,
     QMainWindow,
     QMessageBox,
     QSpinBox,
@@ -24,7 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import __version__, core
+from . import __version__, core, formula
 
 
 class CsvDialog(QDialog):
@@ -87,6 +91,58 @@ class CsvDialog(QDialog):
             self.x_axis.setCurrentIndex(1)
 
 
+class FormulaDialog(QDialog):
+    def __init__(self, source, parent=None):
+        super().__init__(parent)
+        self.source = source
+        self.setWindowTitle(f"Yeni hesap: {source.path.name}")
+        self.resize(560, 420)
+
+        self.template = QComboBox()
+        self.template.addItem("Boş", None)
+        for name, text, unit in formula.TEMPLATES:
+            self.template.addItem(name, (name, text, unit))
+        self.name = QLineEdit()
+        self.text = QLineEdit(placeholderText="Örnek: 2*pi*[Devir]*[Tork]")
+        self.unit = QLineEdit(placeholderText="Boşsa sonuç birimi aynen kalır")
+        self.channels = QListWidget()
+        self.channels.addItems([c.label for c in source.channels])
+        self.error = QLabel(wordWrap=True)
+        self.error.setStyleSheet("color: #c00")
+
+        form = QFormLayout(self)
+        form.addRow("Şablon", self.template)
+        form.addRow("Ad", self.name)
+        form.addRow("Formül", self.text)
+        form.addRow("Hedef birim", self.unit)
+        form.addRow("Kanallar\n(çift tıkla ekle)", self.channels)
+        form.addRow(self.error)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+        self.template.currentIndexChanged.connect(self._use_template)
+        self.channels.itemDoubleClicked.connect(lambda item: self.text.insert(f"[{item.text()}]"))
+
+    def _use_template(self):
+        if data := self.template.currentData():
+            for widget, value in zip((self.name, self.text, self.unit), data):
+                widget.setText(value)
+
+    def accept(self):
+        try:
+            if not self.name.text().strip():
+                raise ValueError("Ad boş olamaz.")
+            for used in formula.parse(self.text.text())[1]:
+                core.find_channel(self.source, used)
+            formula.parse_unit(self.unit.text())
+        except ValueError as e:
+            self.error.setText(str(e))
+            return
+        super().accept()
+
+
 class Worker(QThread):
     done = Signal(object)
     failed = Signal(str)
@@ -111,8 +167,10 @@ class MainWindow(QMainWindow):
         self.resize(1200, 750)
         self.curves = {}  # (kaynak, kanal) -> eğri
         self.sources = []
+        self.originals = []  # kaynak başına: anahtar -> dosyadaki hâliyle kanal
         self.worker = None
         self.color_index = 0
+        self.channel_map = core.ChannelMap()
 
         self.search = QLineEdit(placeholderText="Kanal ara (ad veya birim)")
         self.search.textChanged.connect(self._filter)
@@ -120,6 +178,13 @@ class MainWindow(QMainWindow):
         self.tree.setHeaderLabels(["Kanal", "Birim"])
         self.tree.setColumnWidth(0, 230)
         self.tree.itemChanged.connect(self._toggle)
+        self.tree.setContextMenuPolicy(Qt.ActionsContextMenu)
+        for text, slot in (
+            ("Yeni hesap…", self.new_formula),
+            ("Standart ad ver…", lambda: self.edit_mapping("alias")),
+            ("Eksik birimi tanımla…", lambda: self.edit_mapping("unit")),
+        ):
+            self.tree.addAction(QAction(text, self.tree, triggered=slot))
 
         left = QWidget()
         layout = QVBoxLayout(left)
@@ -140,6 +205,8 @@ class MainWindow(QMainWindow):
         self.open_action = QAction("Aç…", self, shortcut=QKeySequence.Open, triggered=self.choose_files)
         menu.addAction(self.open_action)
         menu.addAction(QAction("Grafiği temizle", self, triggered=self.clear_plot))
+        calc = self.menuBar().addMenu("Hesap")
+        calc.addAction(QAction("Yeni hesap…", self, shortcut="Ctrl+H", triggered=self.new_formula))
 
     # --- arka plan işi: aynı anda tek iş, böylece kaynaklar eşzamanlı okunmaz
     def _run(self, message, fn, done, failed=None):
@@ -203,17 +270,111 @@ class MainWindow(QMainWindow):
         self._run(f"Okunuyor: {path}", load, done, failed=lambda: self._open_next(rest))
 
     def add_source(self, source):
+        self.originals.append({c.key: c for c in source.channels})
+        source.channels = [self.channel_map.apply(c) for c in source.channels]
         self.sources.append(source)
         root = QTreeWidgetItem([source.path.name])
         root.setToolTip(0, str(source.path))
         for channel in source.channels:
-            item = QTreeWidgetItem([channel.name, channel.unit])
-            item.setCheckState(0, Qt.Unchecked)
-            item.setData(0, Qt.UserRole, (len(self.sources) - 1, channel))
-            root.addChild(item)
+            self._add_item(root, len(self.sources) - 1, channel)
         self.tree.addTopLevelItem(root)
         root.setExpanded(True)
         self._filter(self.search.text())
+
+    def _add_item(self, root, index, channel):
+        item = QTreeWidgetItem()
+        self._show_channel(item, index, channel)
+        item.setCheckState(0, Qt.Unchecked)
+        root.addChild(item)
+        return item
+
+    def _show_channel(self, item, index, channel):
+        item.setText(0, channel.label)
+        item.setText(1, channel.unit)
+        item.setToolTip(0, f"Dosyadaki ad: {channel.name}")
+        item.setData(0, Qt.UserRole, (index, channel))
+
+    def _items(self):
+        for r in range(self.tree.topLevelItemCount()):
+            root = self.tree.topLevelItem(r)
+            for i in range(root.childCount()):
+                yield root.child(i)
+
+    def new_formula(self):
+        if not self.sources or not self.tree.isEnabled():
+            return
+        current = self.tree.currentItem()
+        root = current.parent() or current if current else self.tree.topLevelItem(0)
+        index = self.tree.indexOfTopLevelItem(root)
+        dialog = FormulaDialog(self.sources[index], self)
+        if dialog.exec() == QDialog.Accepted:
+            self.add_formula(index, dialog.name.text(), dialog.text.text(), dialog.unit.text())
+
+    def add_formula(self, index, name, text, unit):
+        source = self.sources[index]
+
+        def done(channel):
+            item = self._add_item(self.tree.topLevelItem(index), index, channel)
+            item.setCheckState(0, Qt.Checked)
+
+        self._run(f"Hesaplanıyor: {name}", lambda: core.calculate(source, name, text, unit), done)
+
+    def edit_mapping(self, field):
+        item = self.tree.currentItem()
+        if not item or not item.parent():
+            return
+        index, channel = item.data(0, Qt.UserRole)
+        original = self.originals[index].get(channel.key)  # hesap kanalında yoktur
+        if original is None:
+            return
+        if field == "unit" and original.unit:
+            self.show_error("Bu kanalın birimi dosyadan geliyor. Dönüştürmek için hesapta hedef birim verin.")
+            return
+        label = "Standart ad (boş: kaldır)" if field == "alias" else "Birim (boş: kaldır)"
+        current = self.channel_map.entries.get(channel.name, {}).get(field, "")
+        value, ok = QInputDialog.getText(self, channel.name, label, text=current)
+        if ok:
+            self.set_mapping(channel.name, field, value)
+
+    def set_mapping(self, name, field, value):
+        try:
+            if field == "unit":
+                formula.parse_unit(value)
+            self.channel_map.set(name, field, value)
+        except (OSError, ValueError) as e:
+            self.show_error(str(e))
+            return
+        changed = set()
+        for item in self._items():
+            index, channel = item.data(0, Qt.UserRole)
+            original = self.originals[index].get(channel.key)
+            if original is None or original.name != name:
+                continue
+            updated = self.channel_map.apply(original)
+            channels = self.sources[index].channels
+            channels[channels.index(channel)] = updated
+            item.setCheckState(0, Qt.Unchecked)  # eski etiketli eğri kaldırılır
+            self._show_channel(item, index, updated)
+            changed.add(index)
+        stale = [self.sources[i] for i in changed if field == "unit" and self.sources[i].formulas]
+        if stale:
+            self._recalculate(stale)
+
+    def _recalculate(self, sources):
+        for item in self._items():
+            if item.data(0, Qt.UserRole)[1].key not in self.originals[item.data(0, Qt.UserRole)[0]]:
+                item.setCheckState(0, Qt.Unchecked)
+
+        def done(errors):
+            for item in self._items():
+                index, channel = item.data(0, Qt.UserRole)
+                for updated in self.sources[index].channels:
+                    if updated.key == channel.key:
+                        self._show_channel(item, index, updated)
+            if errors:
+                self.show_error("\n".join(errors))
+
+        self._run("Hesaplar yenileniyor", lambda: [e for s in sources for e in core.recalculate(s)], done)
 
     def _filter(self, text):
         text = text.casefold()
@@ -240,7 +401,7 @@ class MainWindow(QMainWindow):
         def done(xy):
             x, y = xy
             unit = f" [{channel.unit}]" if channel.unit else ""
-            curve = self.plot.plot(name=f"{channel.name}{unit} – {source.path.name}", pen=pg.intColor(self.color_index))
+            curve = self.plot.plot(name=f"{channel.label}{unit} – {source.path.name}", pen=pg.intColor(self.color_index))
             self.color_index += 1
             # Ekran kadar min/max örnek çizilir, ani tepeler kaybolmaz.
             # shortcut: NaN içeren aralık grafikte boşluk olur, sorun olursa kendi seyreltmemizi yaz.
@@ -251,14 +412,12 @@ class MainWindow(QMainWindow):
             # autoRange() kırpılmış veriye bakar; zoom sonrası tüm veriyi göstermez.
             self.plot.enableAutoRange()
 
-        self._run(f"Okunuyor: {channel.name}", lambda: source.read(channel), done,
+        self._run(f"Okunuyor: {channel.name}", lambda: core.read(source, channel), done,
                   failed=lambda: item.setCheckState(0, Qt.Unchecked))
 
     def clear_plot(self):
-        for r in range(self.tree.topLevelItemCount()):
-            root = self.tree.topLevelItem(r)
-            for i in range(root.childCount()):
-                root.child(i).setCheckState(0, Qt.Unchecked)
+        for item in self._items():
+            item.setCheckState(0, Qt.Unchecked)
 
     def closeEvent(self, event):
         if self.worker:
@@ -286,6 +445,7 @@ def smoke_test(window):
             _, y = source.read(channel)
             assert len(y) == 2
             window.add_source(source)
+            core.calculate(source, "hesap", f"[{channel.name}]*q(2, \"m\")", "m")  # pint veri dosyaları
             source.close()
 
 
