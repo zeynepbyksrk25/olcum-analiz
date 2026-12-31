@@ -1,0 +1,7 @@
+__pycache__/
+*.part
+build/
+dist/
+Output/
+*.spec
+.pytest_cache/
