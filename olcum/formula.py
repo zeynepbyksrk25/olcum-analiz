@@ -7,6 +7,8 @@ from functools import lru_cache
 
 import numpy as np
 
+from .i18n import tr
+
 MAX_LENGTH = 500  # özyineleme sınırının altında kalır
 TEMPLATES = [  # (ad, formül, hedef birim)
     ("Efektif güç", "2*pi*[Devir]*[Tork]", "kW"),
@@ -34,7 +36,7 @@ def parse_unit(text):
     try:
         return registry().parse_units(fixed)
     except Exception:  # pint çok çeşitli hata türü fırlatır
-        raise ValueError(f"Birim tanınmadı: '{text}'") from None
+        raise ValueError(tr("Birim tanınmadı: '{unit}'", unit=text)) from None
 
 
 def align(base_x, x, y, name):
@@ -42,7 +44,7 @@ def align(base_x, x, y, name):
     if np.array_equal(x, base_x):
         return y
     if not np.all(np.diff(x) >= 0):
-        raise ValueError(f"'{name}' ekseni artan değil, hizalanamaz.")
+        raise ValueError(tr("'{name}' ekseni artan değil, hizalanamaz.", name=name))
     return np.interp(base_x, x, y, left=np.nan, right=np.nan)
 
 
@@ -51,22 +53,22 @@ def _butter(kind, y, cutoffs, x, x_unit):
 
     steps = np.diff(x)
     if len(y) <= 27 or steps.min() <= 0 or np.ptp(steps) > 0.01 * np.median(steps):
-        raise ValueError("Filtre için eşit aralıklı, artan eksen ve en az 28 örnek gerekir.")
+        raise ValueError(tr("Filtre için eşit aralıklı, artan eksen ve en az 28 örnek gerekir."))
     if not np.all(np.isfinite(y.magnitude)):
-        raise ValueError("Filtre eksik değer (NaN) içeren kanala uygulanamaz.")
+        raise ValueError(tr("Filtre eksik değer (NaN) içeren kanala uygulanamaz."))
     unit = parse_unit(x_unit)
     step = registry().Quantity(float(np.median(steps)), unit)
     seconds = step.magnitude if step.dimensionless else step.to("s").magnitude
     rate = 1 / seconds
     if not all(0 < c < rate / 2 for c in cutoffs) or list(cutoffs) != sorted(set(cutoffs)):
-        raise ValueError(f"Kesim frekansı 0 ile {rate / 2:g} Hz arasında ve artan sırada olmalı.")
+        raise ValueError(tr("Kesim frekansı 0 ile {limit} Hz arasında ve artan sırada olmalı.", limit=f"{rate / 2:g}"))
     sos = butter(4, cutoffs[0] if len(cutoffs) == 1 else cutoffs, kind, fs=rate, output="sos")
     return registry().Quantity(sosfiltfilt(sos, y.magnitude), y.units)
 
 
 def _window(y, n):
     if n != int(n) or not 1 <= n <= len(y):
-        raise ValueError(f"Pencere 1 ile {len(y)} arasında tam sayı olmalı.")
+        raise ValueError(tr("Pencere 1 ile {n} arasında tam sayı olmalı.", n=len(y)))
     kernel = np.ones(int(n))
     full = len(y)
     start = (int(n) - 1) // 2
@@ -115,7 +117,7 @@ COMPARE = {
 def parse(text):
     """Sözdizimini denetler. (ağaç, kullanılan kanal adları) döndürür."""
     if len(text) > MAX_LENGTH:
-        raise ValueError("Formül çok uzun.")
+        raise ValueError(tr("Formül çok uzun."))
     names = []
 
     def placeholder(match):
@@ -128,10 +130,10 @@ def parse(text):
     try:
         tree = ast.parse(source.strip(), mode="eval").body
     except (SyntaxError, RecursionError):
-        raise ValueError("Sözdizimi hatası: parantez ve işleçleri kontrol edin.") from None
+        raise ValueError(tr("Sözdizimi hatası: parantez ve işleçleri kontrol edin.")) from None
     _check(tree, {f"__c{i}" for i in range(len(names))})
     if not names:
-        raise ValueError("Formülde en az bir [kanal] olmalı.")
+        raise ValueError(tr("Formülde en az bir [kanal] olmalı."))
     return tree, names
 
 
@@ -149,16 +151,16 @@ def _check(node, channels):
     elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in FUNCTIONS:
         name = node.func.id
         if node.keywords or len(node.args) != FUNCTIONS[name][0]:
-            raise ValueError(f"{name}() {FUNCTIONS[name][0]} değer alır.")
+            raise ValueError(tr("{name}() {n} değer alır.", name=name, n=FUNCTIONS[name][0]))
         if name == "q":
             value, unit = node.args
             if not (isinstance(unit, ast.Constant) and isinstance(unit.value, str)):
-                raise ValueError('q() kullanımı: q(42.6, "MJ/kg")')
+                raise ValueError(tr('q() kullanımı: q(42.6, "MJ/kg")'))
             children = [value]
         else:
             children = node.args
     else:
-        raise ValueError("Formülde izin verilmeyen bir ifade var.")
+        raise ValueError(tr("Formülde izin verilmeyen bir ifade var."))
     for child in children:
         _check(child, channels)
 
@@ -200,11 +202,11 @@ def evaluate(text, channels, unit=""):
         if name in ("lowpass", "highpass", "bandpass", "movavg", "movstd"):
             y = Q(args[0])
             if np.ndim(y.magnitude) != 1:
-                raise ValueError(f"{name}() ilk değer olarak kanal alır.")
+                raise ValueError(tr("{name}() ilk değer olarak kanal alır.", name=name))
             unit = "Hz" if name.endswith("pass") else ""
             params = [a.to(unit or "dimensionless").magnitude if isinstance(a, Q) else a for a in args[1:]]
             if not all(np.ndim(p) == 0 for p in params):
-                raise ValueError(f"{name}() ayarları sabit sayı olmalı.")
+                raise ValueError(tr("{name}() ayarları sabit sayı olmalı.", name=name))
             if name == "movavg":
                 return _movavg(y, params[0])
             if name == "movstd":
@@ -222,14 +224,14 @@ def evaluate(text, channels, unit=""):
             if unit.strip():
                 result = result.to(parse_unit(unit))
     except pint.DimensionalityError as e:
-        raise ValueError(f"Birim uyuşmuyor: {e.units1} ile {e.units2}") from None
+        raise ValueError(tr("Birim uyuşmuyor: {a} ile {b}", a=e.units1, b=e.units2)) from None
     except (pint.errors.OffsetUnitCalculusError, OverflowError, TypeError) as e:
-        raise ValueError(f"Hesaplanamadı: {e}") from None
+        raise ValueError(tr("Hesaplanamadı: {e}", e=e)) from None
     except ValueError as e:
         if "Cannot compare" not in str(e):
             raise
-        raise ValueError('Birimli değer düz sayıyla karşılaştırılamaz; örnek: [t] < q(2, "s")') from None
+        raise ValueError(tr('Birimli değer düz sayıyla karşılaştırılamaz; örnek: [t] < q(2, "s")')) from None
     y = np.asarray(result.magnitude, dtype=np.float64)
     if y.shape != base_x.shape:
-        raise ValueError("Sonuç bir kanal değil.")
+        raise ValueError(tr("Sonuç bir kanal değil."))
     return base_x, y, unit.strip() or f"{result.units:~P}"

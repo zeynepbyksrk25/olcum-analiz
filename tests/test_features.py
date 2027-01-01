@@ -148,6 +148,7 @@ def test_right_axis_cursors_charts_and_session(source, tmp_path):
     window.autosave_path = tmp_path / "oturum.json"
     window.autosave()
     saved = window.session_data()
+    saved.pop("dock")  # boyutlar gösterilmeyen pencerede farklı olabilir
     assert window.autosave_path.exists() and not window.errors
 
     restored = app.MainWindow()
@@ -155,7 +156,9 @@ def test_right_axis_cursors_charts_and_session(source, tmp_path):
     restored.show_error = restored.errors.append
     restored.restore_session(layout.json.loads(window.autosave_path.read_text(encoding="utf-8")))
     settle(restored)
-    assert not restored.errors and restored.session_data() == saved
+    again = restored.session_data()
+    again.pop("dock")
+    assert not restored.errors and again == saved
     window.close()
     assert not (tmp_path / "oturum.json").exists()
     restored.close()

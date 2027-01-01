@@ -9,7 +9,10 @@ Test ve ölçüm verisini açıp görselleştiren Windows masaüstü uygulaması
 - Birden çok dosya, kanal arama, çizgi grafik, zoom ve kaydırma
 - Formülle yeni kanal (`Hesap → Yeni hesap`, Ctrl+H), birim kontrolü, motor hesabı şablonları
 - Kanala standart ad ve eksik birim tanımlama (kanala sağ tık)
-- Alt alta paneller (ortak X ekseni), layout kaydetme ve başka ölçüme uygulama
+- Sürükle-bırak paneller (ortak X ekseni): başlığından taşıyın, kenarından boyutlandırın, üst üste bırakınca sekme olur; kanal listesinden panele kanal sürükleyin
+- Geri al / yinele (Ctrl+Z, Ctrl+Y): panel ve grafik değişiklikleri (formül ve eşleme geri alınmaz)
+- Layout (panel yerleşimi dahil) kaydetme ve başka ölçüme uygulama
+- Türkçe ve İngilizce arayüz (`Dil / Language` menüsü, yeniden başlatınca geçerli olur)
 - PDF/PNG/SVG rapor; bir klasördeki tüm ölçümlere toplu rapor ve işlem günlüğü
 - Python script penceresi (`np`, `channel()`, `add()`). Script tam yetkiyle çalışır: yalnız güvendiğiniz kodu çalıştırın.
 

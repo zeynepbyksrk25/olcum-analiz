@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import core, formula, script
+from .i18n import tr
 
 # shortcut: daha büyük saçılım seyreltilerek çizilir, yoğunluk haritası gerekirse değiştir.
 MAX_POINTS = 200_000
@@ -33,13 +34,13 @@ class CsvDialog(QDialog):
         super().__init__(parent)
         self.path = path
         suffix = Path(path).suffix.lower()
-        self.setWindowTitle(f"İçe aktar: {Path(path).name}")
+        self.setWindowTitle(tr("İçe aktar: {name}", name=Path(path).name))
         guess = core.guess_options(path)
-        self.delimiter = self._combo([("Noktalı virgül ;", ";"), ("Virgül ,", ","), ("Sekme", "\t")], guess.delimiter)
-        self.decimal = self._combo([("Virgül ,", ","), ("Nokta .", ".")], guess.decimal)
-        self.encoding = self._combo([("UTF-8", "utf-8"), ("Türkçe Windows (1254)", "cp1254")], guess.encoding)
+        self.delimiter = self._combo([(tr("Noktalı virgül ;"), ";"), (tr("Virgül ,"), ","), (tr("Sekme"), "\t")], guess.delimiter)
+        self.decimal = self._combo([(tr("Virgül ,"), ","), (tr("Nokta ."), ".")], guess.decimal)
+        self.encoding = self._combo([("UTF-8", "utf-8"), (tr("Türkçe Windows (1254)"), "cp1254")], guess.encoding)
         self.header_row = QSpinBox(minimum=1, maximum=1000, value=guess.header_row)
-        self.unit_row = QCheckBox("Başlığın altında birim satırı var")
+        self.unit_row = QCheckBox(tr("Başlığın altında birim satırı var"))
         self.x_axis = QComboBox()
         self.sheet = QComboBox()
         if suffix == ".xlsx":
@@ -47,15 +48,15 @@ class CsvDialog(QDialog):
 
         form = QFormLayout(self)
         if suffix == ".xlsx":
-            form.addRow("Sayfa", self.sheet)
+            form.addRow(tr("Sayfa"), self.sheet)
         elif suffix != ".parquet":
-            form.addRow("Ayraç", self.delimiter)
-            form.addRow("Ondalık işareti", self.decimal)
-            form.addRow("Karakter kodlaması", self.encoding)
+            form.addRow(tr("Ayraç"), self.delimiter)
+            form.addRow(tr("Ondalık işareti"), self.decimal)
+            form.addRow(tr("Karakter kodlaması"), self.encoding)
         if suffix != ".parquet":
-            form.addRow("Başlık satırı", self.header_row)
+            form.addRow(tr("Başlık satırı"), self.header_row)
             form.addRow("", self.unit_row)
-        form.addRow("X ekseni", self.x_axis)
+        form.addRow(tr("X ekseni"), self.x_axis)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -86,7 +87,7 @@ class CsvDialog(QDialog):
 
     def _fill_x(self):
         self.x_axis.clear()
-        self.x_axis.addItem("Satır numarası", None)
+        self.x_axis.addItem(tr("Satır numarası"), None)
         try:
             names, _ = core.column_names(self.path, self.options())
         except Exception:
@@ -101,27 +102,27 @@ class FormulaDialog(QDialog):
     def __init__(self, source, parent=None):
         super().__init__(parent)
         self.source = source
-        self.setWindowTitle(f"Yeni hesap: {source.path.name}")
+        self.setWindowTitle(tr("Yeni hesap: {name}", name=source.path.name))
         self.resize(560, 420)
 
         self.template = QComboBox()
-        self.template.addItem("Boş", None)
+        self.template.addItem(tr("Boş"), None)
         for name, text, unit in formula.TEMPLATES:
-            self.template.addItem(name, (name, text, unit))
+            self.template.addItem(tr(name), (tr(name), text, unit))
         self.name = QLineEdit()
-        self.text = QLineEdit(placeholderText="Örnek: 2*pi*[Devir]*[Tork]")
-        self.unit = QLineEdit(placeholderText="Boşsa sonuç birimi aynen kalır")
+        self.text = QLineEdit(placeholderText=tr("Örnek: 2*pi*[Devir]*[Tork]"))
+        self.unit = QLineEdit(placeholderText=tr("Boşsa sonuç birimi aynen kalır"))
         self.channels = QListWidget()
         self.channels.addItems([c.label for c in source.channels])
         self.error = QLabel(wordWrap=True)
         self.error.setStyleSheet("color: #c00")
 
         form = QFormLayout(self)
-        form.addRow("Şablon", self.template)
-        form.addRow("Ad", self.name)
-        form.addRow("Formül", self.text)
-        form.addRow("Hedef birim", self.unit)
-        form.addRow("Kanallar\n(çift tıkla ekle)", self.channels)
+        form.addRow(tr("Şablon"), self.template)
+        form.addRow(tr("Ad"), self.name)
+        form.addRow(tr("Formül"), self.text)
+        form.addRow(tr("Hedef birim"), self.unit)
+        form.addRow(tr("Kanallar\n(çift tıkla ekle)"), self.channels)
         form.addRow(self.error)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
@@ -139,7 +140,7 @@ class FormulaDialog(QDialog):
     def accept(self):
         try:
             if not self.name.text().strip():
-                raise ValueError("Ad boş olamaz.")
+                raise ValueError(tr("Ad boş olamaz."))
             for used in formula.parse(self.text.text())[1]:
                 core.find_channel(self.source, used)
             formula.parse_unit(self.unit.text())
@@ -161,11 +162,11 @@ class ScriptDialog(QDialog):
         self.editor.setFont(font)
         self.output.setFont(font)
         buttons = QDialogButtonBox()
-        self.run_button = buttons.addButton("Çalıştır (Ctrl+Enter)", QDialogButtonBox.ActionRole)
+        self.run_button = buttons.addButton(tr("Çalıştır (Ctrl+Enter)"), QDialogButtonBox.ActionRole)
         self.run_button.setShortcut("Ctrl+Return")
-        buttons.addButton("Aç…", QDialogButtonBox.ActionRole).clicked.connect(self.open_file)
-        buttons.addButton("Kaydet…", QDialogButtonBox.ActionRole).clicked.connect(self.save_file)
-        buttons.addButton("Kapat", QDialogButtonBox.RejectRole).clicked.connect(self.reject)
+        buttons.addButton(tr("Aç…"), QDialogButtonBox.ActionRole).clicked.connect(self.open_file)
+        buttons.addButton(tr("Kaydet…"), QDialogButtonBox.ActionRole).clicked.connect(self.save_file)
+        buttons.addButton(tr("Kapat"), QDialogButtonBox.RejectRole).clicked.connect(self.reject)
         self.run_button.clicked.connect(self.run)
         box = QVBoxLayout(self)
         box.addWidget(self.editor, 3)
@@ -181,11 +182,11 @@ class ScriptDialog(QDialog):
             self.run_button.setEnabled(True)
             self.output.setPlainText(text + self.window.add_script_channels(added))
 
-        self.window._run("Script çalışıyor", lambda: script.run(code, sources), done,
+        self.window._run(tr("Script çalışıyor"), lambda: script.run(code, sources), done,
                          failed=lambda: self.run_button.setEnabled(True))
 
     def open_file(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Script aç", "", "Python (*.py)")
+        path, _ = QFileDialog.getOpenFileName(self, tr("Script aç"), "", "Python (*.py)")
         if path:  # yalnız gösterilir, kendiliğinden çalışmaz
             try:
                 self.editor.setPlainText(Path(path).read_text(encoding="utf-8"))
@@ -193,7 +194,7 @@ class ScriptDialog(QDialog):
                 self.window.show_error(str(e))
 
     def save_file(self):
-        path, _ = QFileDialog.getSaveFileName(self, "Script kaydet", "", "Python (*.py)")
+        path, _ = QFileDialog.getSaveFileName(self, tr("Script kaydet"), "", "Python (*.py)")
         if path:
             try:
                 Path(path).write_text(self.editor.toPlainText(), encoding="utf-8")
@@ -213,18 +214,18 @@ class ChartDialog(QDialog):
 
     def __init__(self, source, parent=None):
         super().__init__(parent)
-        self.setWindowTitle(f"Yeni XY / histogram: {source.path.name}")
+        self.setWindowTitle(tr("Yeni XY / histogram: {name}", name=source.path.name))
         self.kind = QComboBox()
         for name, key in self.KINDS:
-            self.kind.addItem(name, key)
+            self.kind.addItem(tr(name), key)
         self.x, self.y = QComboBox(), QComboBox()
         for channel in source.channels:
             self.x.addItem(channel.label, channel)
             self.y.addItem(channel.label, channel)
         self.y.setCurrentIndex(min(1, self.y.count() - 1))
         form = QFormLayout(self)
-        form.addRow("Tür", self.kind)
-        form.addRow("X (histogramda değer)", self.x)
+        form.addRow(tr("Tür"), self.kind)
+        form.addRow(tr("X (histogramda değer)"), self.x)
         form.addRow("Y", self.y)
         self.kind.currentIndexChanged.connect(lambda: self.y.setEnabled(self.kind.currentData() != "histogram"))
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -244,10 +245,10 @@ def chart_window(parent, kind, x_label, x, y_label=None, y=None):
         window.setWindowTitle(f"Histogram: {x_label}")
         values = x[np.isfinite(x)]
         if not values.size:
-            raise ValueError("Histogram için sayısal değer yok.")
+            raise ValueError(tr("Histogram için sayısal değer yok."))
         counts, edges = np.histogram(values, bins=50)
         window.plot.plot(edges, counts, stepMode="center", fillLevel=0, brush=(80, 140, 220, 160))
-        window.plot.setLabel("left", "Adet")
+        window.plot.setLabel("left", tr("Adet"))
     else:
         window.setWindowTitle(f"{y_label} – {x_label}")
         keep = np.isfinite(x) & np.isfinite(y)
@@ -255,7 +256,7 @@ def chart_window(parent, kind, x_label, x, y_label=None, y=None):
         if kind == "scatter":
             step = max(1, len(x) // MAX_POINTS)
             if step > 1:
-                window.setWindowTitle(f"{window.windowTitle()} (her {step}. nokta)")
+                window.setWindowTitle(tr("{title} (her {step}. nokta)", title=window.windowTitle(), step=step))
             window.plot.plot(x[::step], y[::step], pen=None, symbol="o", symbolSize=4, symbolPen=None)
         else:
             window.plot.plot(x, y)
@@ -268,11 +269,11 @@ def chart_window(parent, kind, x_label, x, y_label=None, y=None):
 class StatsDialog(QDialog):
     def __init__(self, rows, low, high, parent=None):
         super().__init__(parent)
-        self.setWindowTitle(f"İstatistik: görünen aralık {low:g} – {high:g}")
+        self.setWindowTitle(tr("İstatistik: görünen aralık {span}", span=f"{low:g} – {high:g}"))
         self.resize(820, 300)
         keys = next((list(r[1]) for r in rows if r[1]), [])
         self.table = QTableWidget(len(rows), len(keys) + 1)
-        self.table.setHorizontalHeaderLabels(["Kanal", *keys])
+        self.table.setHorizontalHeaderLabels([tr("Kanal"), *map(tr, keys)])
         for row, (name, values) in enumerate(rows):
             self.table.setItem(row, 0, QTableWidgetItem(name))
             for column, key in enumerate(keys, 1):

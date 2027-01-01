@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from . import core, layout
+from .i18n import tr
 
 BUCKETS = 3000
 
@@ -25,7 +26,7 @@ def render(panels, path, sources):
 
     panels = [p for p in panels if p]
     if not panels:
-        raise ValueError("Raporda çizilecek kanal yok.")
+        raise ValueError(tr("Raporda çizilecek kanal yok."))
     figure = Figure(figsize=(11.69, max(8.27, 3 * len(panels))), layout="constrained")
     axes = figure.subplots(len(panels), 1, sharex=True, squeeze=False)[:, 0]
     for axis, panel in zip(axes, panels):
@@ -38,9 +39,9 @@ def render(panels, path, sources):
             handles += target.plot(x, y, linewidth=0.8, label=label, color=f"C{number % 10}")
         axis.grid(alpha=0.3)
         (twin or axis).legend(handles=handles, loc="upper right", fontsize=8)
-    lines = [f"Kaynak: {s.path}" for s in sources]
+    lines = [tr("Kaynak: {path}", path=s.path) for s in sources]
     lines += [f"{n} = {t}" + (f" [{u}]" if u else "") for s in sources for n, (t, u) in s.formulas.items()]
-    lines.append(f"Oluşturma: {datetime.now():%Y-%m-%d %H:%M}")
+    lines.append(tr("Oluşturma: {time}", time=f"{datetime.now():%Y-%m-%d %H:%M}"))
     # "$" matplotlib'de formül başlatır, kaçırılır.
     figure.suptitle("\n".join(dict.fromkeys(lines)).replace("$", r"\$"), fontsize=7, x=0.01, ha="left")
     figure.savefig(path, dpi=150)
@@ -80,16 +81,16 @@ def batch(folder, data, out, channel_map=None):
             render(curves, out / f"{path.name}.pdf", [source])
             count += 1
             errors += [f"{path.name}: {p}" for p in problems]
-            log.append(f"{path.name}: {'eksikli rapor' if problems else 'tamam'}")
+            log.append(f"{path.name}: {tr('eksikli rapor') if problems else tr('tamam')}")
             log += [f"    {p}" for p in problems]
         except Exception as e:  # tek dosyanın her hatası günlüğe gider, işlem sürer
             errors.append(f"{path.name}: {e}")
-            log.append(f"{path.name}: HATA: {e}")
+            log.append(f"{path.name}: " + tr("HATA: {e}", e=e))
         finally:
             if source:
                 source.close()
     if not files:
-        errors.append("Klasörde ölçüm dosyası yok.")
+        errors.append(tr("Klasörde ölçüm dosyası yok."))
         log.append(errors[-1])
     (out / "rapor_gunlugu.txt").write_text("\n".join(log) + "\n", encoding="utf-8")
     return count, errors

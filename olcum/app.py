@@ -1,14 +1,17 @@
 import argparse
 import json
 import sys
+from contextlib import contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QByteArray, QLibraryInfo, Qt, QThread, QTimer, QTranslator, Signal
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QDockWidget,
     QApplication,
     QDialog,
     QFileDialog,
@@ -23,7 +26,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import __version__, core, formula, layout, report, script
+from . import __version__, core, formula, i18n, layout, report, script
+from .i18n import tr
 from .dialogs import ChartDialog, CsvDialog, FormulaDialog, ScriptDialog, StatsDialog, chart_window
 
 
@@ -44,13 +48,68 @@ class Worker(QThread):
             self.done.emit(result)
 
 
+class SharedXViewBox(pg.ViewBox):
+    """Bağlı panellerde X aralığını aynen kopyalar. pyqtgraph'ın piksel hizalaması
+    yan yana veya taşınmış panellerde her birine farklı aralık veriyordu."""
+
+    def linkedViewChanged(self, view, axis):
+        if axis != self.XAxis:
+            super().linkedViewChanged(view, axis)
+        elif view is not None and not self.linksBlocked:
+            view.blockLink(True)
+            try:
+                self.enableAutoRange(self.XAxis, False)
+                self.setXRange(*view.viewRange()[0], padding=0)
+            finally:
+                view.blockLink(False)
+
+
+class Panel(pg.PlotWidget):
+    """Grafik paneli; kanal listesinden sürüklenen kanalları kabul eder."""
+
+    def __init__(self, window):
+        super().__init__(viewBox=SharedXViewBox())
+        self.main = window
+        self.getAxis("left").setWidth(60)  # alt alta panellerde eksenler hizalı kalsın
+        self.addLegend()
+        self.showGrid(x=True, y=True, alpha=0.3)
+        self.setAcceptDrops(True)
+
+    def dragEnterEvent(self, event):
+        if event.source() is self.main.tree:
+            event.acceptProposedAction()
+
+    dragMoveEvent = dragEnterEvent
+
+    def dropEvent(self, event):
+        if event.source() is self.main.tree:
+            event.setDropAction(Qt.CopyAction)  # ağaçtaki öğe taşınmasın
+            event.accept()
+            self.main.drop_channels(self, self.main.tree.selectedItems())
+
+
+class PanelDock(QDockWidget):
+    """Panelin taşınabilir çerçevesi: başlığından sürükle, kenarından boyutlandır, üst üste bırakınca sekme olur."""
+
+    def __init__(self, window, plot):
+        super().__init__()
+        self.main, self.plot = window, plot
+        self.setWidget(plot)
+        self.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetClosable)
+        self.dockLocationChanged.connect(lambda _: QTimer.singleShot(0, window._record))
+
+    def closeEvent(self, event):
+        event.ignore()
+        QTimer.singleShot(0, lambda: self.main.remove_panel(self.plot))
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(f"Ölçüm Analiz {__version__}")
+        self.setWindowTitle(tr("Ölçüm Analiz {v}", v=__version__))
         self.resize(1200, 750)
         self.curves = {}  # (kaynak, kanal anahtarı) -> (panel, eğri)
-        self.script_text = script.HELP
+        self.script_text = tr(script.HELP)
         self.right = set()  # sağ Y eksenindeki eğrilerin anahtarları
         self.cursor_x = None  # [A, B]; kapalıyken None
         self.cursor_lines = {}  # panel -> [A çizgisi, B çizgisi]
@@ -61,20 +120,26 @@ class MainWindow(QMainWindow):
         self.originals = []  # kaynak başına: anahtar -> dosyadaki hâliyle kanal
         self.worker = None
         self.color_index = 0
+        self.docks = {}  # panel -> dock
+        self.undo_stack, self.redo_stack = [], []
+        self._current = None  # geçmişteki şimdiki görünüm
+        self._held = 0  # >0 iken ara adımlar geçmişe yazılmaz
         self.channel_map = core.ChannelMap()
 
-        self.search = QLineEdit(placeholderText="Kanal ara (ad veya birim)")
+        self.search = QLineEdit(placeholderText=tr("Kanal ara (ad veya birim)"))
         self.search.textChanged.connect(self._filter)
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["Kanal", "Birim"])
+        self.tree.setHeaderLabels([tr("Kanal"), tr("Birim")])
         self.tree.setColumnWidth(0, 230)
         self.tree.itemChanged.connect(self._toggle)
         self.tree.setContextMenuPolicy(Qt.ActionsContextMenu)
+        self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.tree.setDragDropMode(QAbstractItemView.DragOnly)
         for text, slot in (
-            ("Yeni hesap…", self.new_formula),
-            ("Standart ad ver…", lambda: self.edit_mapping("alias")),
-            ("Eksik birimi tanımla…", lambda: self.edit_mapping("unit")),
-            ("Sağ Y eksenine taşı / geri al", self.toggle_right_axis),
+            (tr("Yeni hesap…"), self.new_formula),
+            (tr("Standart ad ver…"), lambda: self.edit_mapping("alias")),
+            (tr("Eksik birimi tanımla…"), lambda: self.edit_mapping("unit")),
+            (tr("Sağ Y eksenine taşı / geri al"), self.toggle_right_axis),
         ):
             self.tree.addAction(QAction(text, self.tree, triggered=slot))
 
@@ -85,15 +150,16 @@ class MainWindow(QMainWindow):
 
         self.plots = []
         self.plot = None  # etkin panel
-        self.panel_box = QSplitter(Qt.Vertical)
-        self.add_panel()
+        self.panel_area = QMainWindow()  # iç pencere: dock'lar sürükle-bırak yerleşimi sağlar
+        self.panel_area.setWindowFlags(Qt.Widget)
+        self.panel_area.setDockNestingEnabled(True)
 
         split = QSplitter(Qt.Horizontal)
         split.addWidget(left)
         right_side = QSplitter(Qt.Vertical)
-        right_side.addWidget(self.panel_box)
+        right_side.addWidget(self.panel_area)
         self.readout = QTreeWidget()
-        self.readout.setHeaderLabels(["Kanal", "A", "B", "B − A"])
+        self.readout.setHeaderLabels([tr("Kanal"), "A", "B", "B − A"])
         self.readout.setColumnWidth(0, 320)
         self.readout.hide()
         right_side.addWidget(self.readout)
@@ -103,23 +169,43 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(split)
 
         self.menu_actions = []
-        self.open_action = self._menu("Dosya", [("Aç…", QKeySequence.Open, self.choose_files)])[0]
-        self._menu("Dosya", [
-            ("Layout aç…", None, self.choose_layout),
-            ("Layout kaydet…", "Ctrl+S", self.save_layout),
-            ("Rapor kaydet (PDF/PNG/SVG)…", "Ctrl+P", self.save_report),
-            ("Toplu rapor…", None, self.choose_batch),
-            ("Dışa aktar (CSV/Excel/Parquet)…", None, self.export_data),
+        self.add_panel()
+        self._current = self._snapshot()
+        self.open_action = self._menu(tr("Dosya"), [(tr("Aç…"), QKeySequence.Open, self.choose_files)])[0]
+        self._menu(tr("Dosya"), [
+            (tr("Layout aç…"), None, self.choose_layout),
+            (tr("Layout kaydet…"), "Ctrl+S", self.save_layout),
+            (tr("Rapor kaydet (PDF/PNG/SVG)…"), "Ctrl+P", self.save_report),
+            (tr("Toplu rapor…"), None, self.choose_batch),
+            (tr("Dışa aktar (CSV/Excel/Parquet)…"), None, self.export_data),
         ])
-        self._menu("Grafik", [
-            ("Yeni panel", "Ctrl+T", self.add_panel),
-            ("Etkin paneli kaldır", "Ctrl+W", self.remove_panel),
-            ("Grafiği temizle", None, self.clear_plot),
-            ("İmleçler A/B", "Ctrl+I", self.toggle_cursors),
-            ("XY / histogram…", None, self.new_chart),
+        self._menu(tr("Düzen"), [
+            (tr("Geri al"), QKeySequence.Undo, self.undo),
+            (tr("Yinele"), QKeySequence.Redo, self.redo),
         ])
-        self._menu("Hesap", [("Yeni hesap…", "Ctrl+H", self.new_formula), ("Python script…", "Ctrl+E", self.open_script),
-                            ("İstatistik (görünen aralık)…", None, self.show_stats)])
+        self._menu(tr("Grafik"), [
+            (tr("Yeni panel"), "Ctrl+T", self.add_panel),
+            (tr("Etkin paneli kaldır"), "Ctrl+W", self.remove_panel),
+            (tr("Grafiği temizle"), None, self.clear_plot),
+            (tr("İmleçler A/B"), "Ctrl+I", self.toggle_cursors),
+            (tr("XY / histogram…"), None, self.new_chart),
+        ])
+        self._menu(tr("Hesap"), [(tr("Yeni hesap…"), "Ctrl+H", self.new_formula), (tr("Python script…"), "Ctrl+E", self.open_script),
+                            (tr("İstatistik (görünen aralık)…"), None, self.show_stats)])
+
+        language = self.menuBar().addMenu("Dil / Language")
+        for code, name in i18n.LANGUAGES.items():
+            action = QAction(name, self, checkable=True, checked=code == i18n.language)
+            action.triggered.connect(lambda _=False, code=code: self.choose_language(code))
+            language.addAction(action)
+
+    def choose_language(self, code):
+        try:
+            i18n.save(code)
+        except OSError as e:
+            self.show_error(str(e))
+            return
+        QMessageBox.information(self, tr("Dil"), tr("Dil değişikliği uygulamayı yeniden açınca geçerli olur."))
 
     def _menu(self, title, entries):
         bar = self.menuBar()
@@ -137,42 +223,173 @@ class MainWindow(QMainWindow):
 
     # --- paneller
     def add_panel(self):
-        plot = pg.PlotWidget()
-        plot.addLegend()
-        plot.showGrid(x=True, y=True, alpha=0.3)
-        plot.scene().sigMouseClicked.connect(lambda _, p=plot: self.activate(p))
-        if self.plots:
-            plot.setXLink(self.plots[0])
-        self.plots.append(plot)
-        self.panel_box.addWidget(plot)
-        self.activate(plot)
-        if self.cursor_x:
-            self._add_cursor_lines(plot)
+        with self._holding():
+            plot = Panel(self)
+            plot.scene().sigMouseClicked.connect(lambda _, p=plot: self.activate(p))
+            dock = self.docks[plot] = PanelDock(self, plot)
+            self.plots.append(plot)
+            self._name_docks()
+            if len(self.plots) == 1:
+                self.panel_area.addDockWidget(Qt.TopDockWidgetArea, dock)
+            else:
+                self.panel_area.splitDockWidget(self.docks[self.plots[-2]], dock, Qt.Vertical)
+            dock.show()
+            self.activate(plot)
+            self._relink()
+            if self.cursor_x:
+                self._add_cursor_lines(plot)
+
+    def _relink(self):
+        """X ekseni, eğrisi olan ilk panele bağlanır; boş bir panel diğerlerini sürüklemez."""
+        used = [plot for plot, _ in self.curves.values()]
+        master = next((p for p in self.plots if p in used), self.plots[0])
+        master.setXLink(None)
+        for plot in self.plots:
+            if plot is not master:
+                plot.setXLink(master)
+
+    def _name_docks(self):
+        for n, plot in enumerate(self.plots):
+            self.docks[plot].setObjectName(f"panel{n}")  # saveState/restoreState bu adla eşler
+            mark = "● " if plot is self.plot and len(self.plots) > 1 else ""
+            self.docks[plot].setWindowTitle(mark + tr("Panel {n}", n=n + 1))
 
     def activate(self, plot):
         self.plot = plot
-        for other in self.plots:
-            title = "● Etkin panel" if other is plot and len(self.plots) > 1 else None
-            other.setTitle(title)
+        self._name_docks()
 
-    def remove_panel(self):
+    def remove_panel(self, plot=None):
+        gone = plot or self.plot
+        if gone not in self.docks:
+            return
         if len(self.plots) == 1:
             self.clear_plot()
             return
-        gone = self.plot
-        for item in self._items():
-            entry = self.curves.get(self._key(item))
-            if entry and entry[0] is gone:
-                item.setCheckState(0, Qt.Unchecked)
-        self.plots.remove(gone)
-        self.cursor_lines.pop(gone, None)
-        for plot in self.plots:
-            plot.setXLink(None)
-        for plot in self.plots[1:]:
-            plot.setXLink(self.plots[0])
-        gone.setParent(None)
-        gone.deleteLater()
-        self.activate(self.plots[-1])
+        with self._holding():
+            for item in self._items():
+                entry = self.curves.get(self._key(item))
+                if entry and entry[0] is gone:
+                    item.setCheckState(0, Qt.Unchecked)
+            self.plots.remove(gone)
+            self.cursor_lines.pop(gone, None)
+            self._relink()
+            dock = self.docks.pop(gone)
+            self.panel_area.removeDockWidget(dock)
+            dock.deleteLater()
+            self.activate(self.plots[-1] if self.plot is gone else self.plot)
+
+    def _sort_panels(self):
+        """Panel sırasını ekrandaki konuma (yukarıdan aşağı, soldan sağa) göre günceller."""
+        self.plots.sort(key=lambda p: (self.docks[p].y(), self.docks[p].x()))
+        self._name_docks()
+
+    def dock_state(self):
+        return bytes(self.panel_area.saveState().toBase64()).decode("ascii")
+
+    def restore_docks(self, state):
+        if state:
+            self.panel_area.restoreState(QByteArray.fromBase64(state.encode("ascii")))
+
+    def drop_channels(self, plot, items):
+        """Sürüklenen kanalları bu panele çizer; başka paneldeyse taşır."""
+        wanted = [i for i in items if i.parent() and (e := self.curves.get(self._key(i)), not e or e[0] is not plot)[1]]
+        if not wanted or not self.tree.isEnabled():
+            return
+        jobs = [(item, *item.data(0, Qt.UserRole)) for item in wanted]
+
+        def load():
+            return [core.read(self.sources[index], channel) for _, index, channel in jobs]
+
+        def done(results):
+            with self._holding():
+                self.activate(plot)
+                for (item, index, channel), (x, y) in zip(jobs, results):
+                    self._remove_curve((index, channel.key))
+                    self._draw(index, channel, x, y)
+                    self._check_silently(item)
+
+        self._run(tr("Okunuyor: {name}", name=", ".join(c.label for _, _, c in jobs)), load, done)
+
+    # --- geri al / yinele: panellerin ve çizili kanalların anlık görüntüleri
+    # shortcut: formül, eşleme ve yakınlaştırma geri alınmaz; gerekirse komut tabanlı geçmişe geç.
+    def _snapshot(self):
+        panels = [
+            [(key, key in self.right, curve.opts["pen"]) for key, (plot, curve) in self.curves.items() if plot is p]
+            for p in self.plots
+        ]
+        places = [(self.docks[p].y(), self.docks[p].x()) for p in self.plots]
+        order = tuple(sorted(range(len(places)), key=places.__getitem__))
+        signature = (tuple(tuple(sorted((str(k), r) for k, r, _ in panel)) for panel in panels), order)
+        return signature, panels, self.dock_state()
+
+    @contextmanager
+    def _holding(self):
+        """İçindeki değişiklikler tek bir geri alma adımı olur."""
+        self._held += 1
+        try:
+            yield
+        finally:
+            self._held -= 1
+            self._record()
+
+    def _record(self):
+        if self._held or self._current is None:
+            return
+        snapshot = self._snapshot()
+        if snapshot[0] != self._current[0]:
+            self.undo_stack = [*self.undo_stack, self._current][-50:]
+            self.redo_stack.clear()
+        self._current = snapshot
+
+    def _reset_history(self):
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        self._current = self._snapshot()
+
+    def undo(self):
+        self._step(self.undo_stack, self.redo_stack)
+
+    def redo(self):
+        self._step(self.redo_stack, self.undo_stack)
+
+    def _step(self, source_stack, target_stack):
+        if not source_stack or not self.tree.isEnabled():
+            return
+        _, panels, state = snapshot = source_stack[-1]
+        items = {self._key(item): item for item in self._items()}
+        keys = [key for panel in panels for key, _, _ in panel if key in items]
+
+        def load():
+            return {k: core.read(self.sources[k[0]], items[k].data(0, Qt.UserRole)[1]) for k in keys}
+
+        def done(data):
+            source_stack.pop()
+            target_stack.append(self._current)
+            self._held += 1
+            try:
+                for key in list(self.curves):
+                    self._remove_curve(key)
+                while len(self.plots) > len(panels):
+                    self.remove_panel(self.plots[-1])
+                while len(self.plots) < len(panels):
+                    self.add_panel()
+                self.tree.blockSignals(True)
+                for item in items.values():
+                    item.setCheckState(0, Qt.Unchecked)
+                self.tree.blockSignals(False)
+                for plot, panel in zip(self.plots, panels):
+                    self.plot = plot
+                    for key, right, pen in panel:
+                        if key in data:
+                            self._draw(key[0], items[key].data(0, Qt.UserRole)[1], *data[key], right, pen)
+                            self._check_silently(items[key])
+                self.restore_docks(state)
+                self.activate(self.plots[-1])
+            finally:
+                self._held -= 1
+            self._current = snapshot
+
+        self._run(tr("Geri alınıyor"), load, done)
 
     @staticmethod
     def _key(item):
@@ -182,6 +399,7 @@ class MainWindow(QMainWindow):
     # --- layout, rapor, toplu işlem, script
     def _panels(self):
         """Panel başına (kaynak, kanal, eğri, sağ_eksen)."""
+        self._sort_panels()
         panels = [[] for _ in self.plots]
         for item in self._items():
             if entry := self.curves.get(self._key(item)):
@@ -190,10 +408,12 @@ class MainWindow(QMainWindow):
         return panels
 
     def layout_data(self):
-        return layout.build([[(s, c, r) for s, c, _, r in p] for p in self._panels()], self.sources)
+        data = layout.build([[(s, c, r) for s, c, _, r in p] for p in self._panels()], self.sources)
+        data["dock"] = self.dock_state()
+        return data
 
     def save_layout(self, path=None):
-        path = path or QFileDialog.getSaveFileName(self, "Layout kaydet", "", "Layout (*.layout.json)")[0]
+        path = path or QFileDialog.getSaveFileName(self, tr("Layout kaydet"), "", "Layout (*.layout.json)")[0]
         if path:
             try:
                 layout.save(self.layout_data(), path)
@@ -201,7 +421,7 @@ class MainWindow(QMainWindow):
                 self.show_error(str(e))
 
     def choose_layout(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Layout aç", "", "Layout (*.json)")
+        path, _ = QFileDialog.getOpenFileName(self, tr("Layout aç"), "", "Layout (*.json)")
         if path:
             self.apply_layout(path)
 
@@ -213,7 +433,7 @@ class MainWindow(QMainWindow):
     def apply_layout(self, path):
         """Layout'u seçili dosyaya uygular; grafik yeniden kurulur."""
         if not self.sources:
-            self.show_error("Önce bir ölçüm dosyası açın.")
+            self.show_error(tr("Önce bir ölçüm dosyası açın."))
             return
         try:
             data = layout.load(path)
@@ -234,22 +454,24 @@ class MainWindow(QMainWindow):
             new, panels, errors = result
             for channel in new:
                 self._add_item(root, index, channel)
-            self.clear_plot()
-            while len(self.plots) > 1:
-                self.remove_panel()
-            items = {root.child(i).data(0, Qt.UserRole)[1].key: root.child(i) for i in range(root.childCount())}
-            for n, panel in enumerate(panels):
-                if n:
-                    self.add_panel()
-                right = data.get("right", [])
-                for channel, (x, y) in panel:
-                    self._draw(index, channel, x, y, channel.label in (right[n] if n < len(right) else []))
-                    self._check_silently(items[channel.key])
+            with self._holding():
+                self.clear_plot()
+                while len(self.plots) > 1:
+                    self.remove_panel()
+                items = {root.child(i).data(0, Qt.UserRole)[1].key: root.child(i) for i in range(root.childCount())}
+                for n, panel in enumerate(panels):
+                    if n:
+                        self.add_panel()
+                    right = data.get("right", [])
+                    for channel, (x, y) in panel:
+                        self._draw(index, channel, x, y, channel.label in (right[n] if n < len(right) else []))
+                        self._check_silently(items[channel.key])
+                self.restore_docks(data.get("dock"))
             if errors:
-                self.show_error("Layout eksik uygulandı. Eksik kanala sağ tıklayıp standart ad verebilirsiniz:\n"
-                                + "\n".join(errors))
+                header = tr("Layout eksik uygulandı. Eksik kanala sağ tıklayıp standart ad verebilirsiniz:")
+                self.show_error("\n".join([header, *errors]))
 
-        self._run("Layout uygulanıyor", load, done)
+        self._run(tr("Layout uygulanıyor"), load, done)
 
     def _check_silently(self, item):
         self.tree.blockSignals(True)
@@ -259,35 +481,35 @@ class MainWindow(QMainWindow):
 
     def save_report(self, path=None):
         path = path or QFileDialog.getSaveFileName(
-            self, "Rapor kaydet", "rapor.pdf", "PDF (*.pdf);;PNG (*.png);;SVG (*.svg)")[0]
+            self, tr("Rapor kaydet"), tr("rapor.pdf"), "PDF (*.pdf);;PNG (*.png);;SVG (*.svg)")[0]
         if not path:
             return
         panels = self._panels()
         curves = [[(report.label(s, c), *curve.getOriginalDataset(), r) for s, c, curve, r in p] for p in panels]
         sources = list({id(s): s for p in panels for s, *_ in p}.values())
-        self._run("Rapor yazılıyor", lambda: report.render(curves, path, sources),
-                  lambda _: self.statusBar().showMessage(f"Rapor kaydedildi: {path}"))
+        self._run(tr("Rapor yazılıyor"), lambda: report.render(curves, path, sources),
+                  lambda _: self.statusBar().showMessage(tr("Rapor kaydedildi: {path}", path=path)))
 
     def choose_batch(self):
         data = self.layout_data()
         if not any(data["plots"]):
-            self.show_error("Önce grafiğe kanal ekleyin; toplu rapor bu düzeni kullanır.")
+            self.show_error(tr("Önce grafiğe kanal ekleyin; toplu rapor bu düzeni kullanır."))
             return
-        folder = QFileDialog.getExistingDirectory(self, "Ölçüm klasörü")
-        out = folder and QFileDialog.getExistingDirectory(self, "Rapor klasörü")
+        folder = QFileDialog.getExistingDirectory(self, tr("Ölçüm klasörü"))
+        out = folder and QFileDialog.getExistingDirectory(self, tr("Rapor klasörü"))
         if not out:
             return
 
         def done(result):
             count, errors = result
-            summary = f"{count} rapor üretildi. Günlük: {Path(out) / 'rapor_gunlugu.txt'}"
-            QMessageBox.information(self, "Toplu rapor", "\n".join([summary, *errors[:15]]))
+            summary = tr("{count} rapor üretildi. Günlük: {log}", count=count, log=Path(out) / "rapor_gunlugu.txt")
+            QMessageBox.information(self, tr("Toplu rapor"), "\n".join([summary, *errors[:15]]))
 
-        self._run("Toplu rapor", lambda: report.batch(folder, data, out, self.channel_map), done)
+        self._run(tr("Toplu rapor"), lambda: report.batch(folder, data, out, self.channel_map), done)
 
     def open_script(self):
         if not self.sources:
-            self.show_error("Önce bir ölçüm dosyası açın.")
+            self.show_error(tr("Önce bir ölçüm dosyası açın."))
             return
         ScriptDialog(self).exec()
 
@@ -300,7 +522,7 @@ class MainWindow(QMainWindow):
                 messages += f"{e}\n"
                 continue
             self._add_item(self.tree.topLevelItem(index), index, channel)
-            messages += f"Eklendi: {name}\n"
+            messages += tr("Eklendi: {name}", name=name) + "\n"
         return messages
 
     # --- arka plan işi: aynı anda tek iş, böylece kaynaklar eşzamanlı okunmaz
@@ -329,11 +551,11 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(message)
 
     def show_error(self, message):
-        QMessageBox.warning(self, "Hata", message)
+        QMessageBox.warning(self, tr("Hata"), message)
 
     def choose_files(self):
         paths, _ = QFileDialog.getOpenFileNames(
-            self, "Ölçüm dosyası aç", "", "Ölçüm dosyaları (*.mf4 *.mdf *.dat *.csv *.txt *.xlsx *.parquet);;Tüm dosyalar (*)"
+            self, tr("Ölçüm dosyası aç"), "", tr("Ölçüm dosyaları (*.mf4 *.mdf *.dat *.csv *.txt *.xlsx *.parquet);;Tüm dosyalar (*)")
         )
         self.open_files(paths)
 
@@ -363,7 +585,7 @@ class MainWindow(QMainWindow):
             self.add_source(source)
             self._open_next(rest)
 
-        self._run(f"Okunuyor: {path}", load, done, failed=lambda: self._open_next(rest))
+        self._run(tr("Okunuyor: {name}", name=path), load, done, failed=lambda: self._open_next(rest))
 
     def add_source(self, source):
         self.originals.append({c.key: c for c in source.channels})
@@ -387,7 +609,7 @@ class MainWindow(QMainWindow):
     def _show_channel(self, item, index, channel):
         item.setText(0, channel.label)
         item.setText(1, channel.unit)
-        item.setToolTip(0, f"Dosyadaki ad: {channel.name}")
+        item.setToolTip(0, tr("Dosyadaki ad: {name}", name=channel.name))
         item.setData(0, Qt.UserRole, (index, channel))
 
     def _items(self):
@@ -411,7 +633,7 @@ class MainWindow(QMainWindow):
             item = self._add_item(self.tree.topLevelItem(index), index, channel)
             item.setCheckState(0, Qt.Checked)
 
-        self._run(f"Hesaplanıyor: {name}", lambda: core.calculate(source, name, text, unit), done)
+        self._run(tr("Hesaplanıyor: {name}", name=name), lambda: core.calculate(source, name, text, unit), done)
 
     def edit_mapping(self, field):
         item = self.tree.currentItem()
@@ -422,9 +644,9 @@ class MainWindow(QMainWindow):
         if original is None:
             return
         if field == "unit" and original.unit:
-            self.show_error("Bu kanalın birimi dosyadan geliyor. Dönüştürmek için hesapta hedef birim verin.")
+            self.show_error(tr("Bu kanalın birimi dosyadan geliyor. Dönüştürmek için hesapta hedef birim verin."))
             return
-        label = "Standart ad (boş: kaldır)" if field == "alias" else "Birim (boş: kaldır)"
+        label = tr("Standart ad (boş: kaldır)") if field == "alias" else tr("Birim (boş: kaldır)")
         current = self.channel_map.entries.get(channel.name, {}).get(field, "")
         value, ok = QInputDialog.getText(self, channel.name, label, text=current)
         if ok:
@@ -468,7 +690,7 @@ class MainWindow(QMainWindow):
             if errors:
                 self.show_error("\n".join(errors))
 
-        self._run("Hesaplar yenileniyor", lambda: [e for s in sources for e in core.recalculate(s)], done)
+        self._run(tr("Hesaplar yenileniyor"), lambda: [e for s in sources for e in core.recalculate(s)], done)
 
     def _filter(self, text):
         text = text.casefold()
@@ -486,6 +708,7 @@ class MainWindow(QMainWindow):
         key = (index, channel.key)
         if item.checkState(0) != Qt.Checked:
             self._remove_curve(key)
+            self._record()
             return
         if key in self.curves:
             return
@@ -493,19 +716,23 @@ class MainWindow(QMainWindow):
 
         def done(xy):
             self._draw(index, channel, *xy)
+            self._record()
 
-        self._run(f"Okunuyor: {channel.name}", lambda: core.read(source, channel), done,
+        self._run(tr("Okunuyor: {name}", name=channel.name), lambda: core.read(source, channel), done,
                   failed=lambda: item.setCheckState(0, Qt.Unchecked))
 
-    def _draw(self, index, channel, x, y, right=False):
+    def _draw(self, index, channel, x, y, right=False, pen=None):
         key = (index, channel.key)
         if key in self.curves:
             return
-        name, pen = report.label(self.sources[index], channel), pg.intColor(self.color_index)
-        self.color_index += 1
+        name = report.label(self.sources[index], channel)
+        if pen is None:
+            pen = pg.intColor(self.color_index)
+            self.color_index += 1
         self.curves[key] = (self.plot, self._place(self.plot, name, pen, x, y, right))
         if right:
             self.right.add(key)
+        self._relink()
         self._refresh_cursors()
 
     @staticmethod
@@ -558,12 +785,13 @@ class MainWindow(QMainWindow):
         if entry := self.curves.pop(key, None):
             self._unplace(*entry, key in self.right)
             self.right.discard(key)
+            self._relink()
             self._refresh_cursors()
 
     def toggle_right_axis(self):
         item = self.tree.currentItem()
         if not item or not item.parent() or self._key(item) not in self.curves:
-            self.show_error("Önce grafikteki bir kanalı seçin.")
+            self.show_error(tr("Önce grafikteki bir kanalı seçin."))
             return
         key = self._key(item)
         plot, curve = self.curves[key]
@@ -573,6 +801,7 @@ class MainWindow(QMainWindow):
         self.curves[key] = (plot, self._place(plot, name, pen, *data, not right))
         self.right ^= {key}
         self._refresh_cursors()
+        self._record()
 
     # --- imleçler, istatistik, XY/histogram, dışa aktarma
     def toggle_cursors(self):
@@ -627,13 +856,13 @@ class MainWindow(QMainWindow):
         rows = [(curve.name(), core.stats(*curve.getOriginalDataset(), low, high))
                 for _, curve in self.curves.values()]
         if not rows:
-            self.show_error("Önce grafiğe kanal ekleyin.")
+            self.show_error(tr("Önce grafiğe kanal ekleyin."))
             return
         StatsDialog(rows, low, high, self).exec()
 
     def new_chart(self):
         if not self.sources or not self.tree.isEnabled():
-            self.show_error("Önce bir ölçüm dosyası açın.")
+            self.show_error(tr("Önce bir ölçüm dosyası açın."))
             return
         source = self.sources[self._current_index()]
         dialog = ChartDialog(source, self)
@@ -657,22 +886,22 @@ class MainWindow(QMainWindow):
                 return
             self.charts.append(window)
 
-        self._run("Grafik hazırlanıyor", load, done)
+        self._run(tr("Grafik hazırlanıyor"), load, done)
 
     def export_data(self, path=None):
         if not self.sources:
-            self.show_error("Önce bir ölçüm dosyası açın.")
+            self.show_error(tr("Önce bir ölçüm dosyası açın."))
             return
         index = self._current_index()
         source = self.sources[index]
         channels = [item.data(0, Qt.UserRole)[1] for item in self._items()
                     if self._key(item) in self.curves and item.data(0, Qt.UserRole)[0] == index]
         path = path or QFileDialog.getSaveFileName(
-            self, "Dışa aktar", "veri.csv", "CSV (*.csv);;Excel (*.xlsx);;Parquet (*.parquet)")[0]
+            self, tr("Dışa aktar"), tr("veri.csv"), "CSV (*.csv);;Excel (*.xlsx);;Parquet (*.parquet)")[0]
         if not path:
             return
-        self._run("Dışa aktarılıyor", lambda: core.export(source, channels, path),
-                  lambda _: self.statusBar().showMessage(f"Kaydedildi: {path}"))
+        self._run(tr("Dışa aktarılıyor"), lambda: core.export(source, channels, path),
+                  lambda _: self.statusBar().showMessage(tr("Kaydedildi: {path}", path=path)))
 
     # --- otomatik kayıt: temiz kapanışta silinir, dosya kalmışsa uygulama çökmüştür
     # shortcut: aynı anda iki pencere tek dosyayı paylaşır, gerekirse pencere başına dosya yap.
@@ -688,7 +917,7 @@ class MainWindow(QMainWindow):
             })
         order = {id(s): i for i, s in enumerate(self.sources)}
         plots = [[[order[id(s)], c.label, r] for s, c, _, r in p] for p in self._panels()]
-        return {"sources": sources, "plots": plots}
+        return {"sources": sources, "plots": plots, "dock": self.dock_state()}
 
     def autosave(self):
         if not self.autosave_path or not self.sources or not self.tree.isEnabled():
@@ -701,7 +930,7 @@ class MainWindow(QMainWindow):
             layout.save(data, self.autosave_path)
             self._saved_session = data
         except OSError as e:
-            self.statusBar().showMessage(f"Otomatik kayıt yapılamadı: {e}")
+            self.statusBar().showMessage(tr("Otomatik kayıt yapılamadı: {e}", e=e))
 
     def restore_session(self, data):
         def load():
@@ -751,15 +980,18 @@ class MainWindow(QMainWindow):
                     for i in range(root.childCount()):
                         if root.child(i).data(0, Qt.UserRole)[1].key == channel.key:
                             self._check_silently(root.child(i))
+            self.restore_docks(data.get("dock"))
+            self._reset_history()
             if errors:
-                self.show_error("Oturum eksik geri yüklendi:\n" + "\n".join(errors))
+                self.show_error("\n".join([tr("Oturum eksik geri yüklendi:"), *errors]))
 
-        self._run("Oturum geri yükleniyor", load, done)
+        self._run(tr("Oturum geri yükleniyor"), load, done)
 
 
     def clear_plot(self):
-        for item in self._items():
-            item.setCheckState(0, Qt.Unchecked)
+        with self._holding():
+            for item in self._items():
+                item.setCheckState(0, Qt.Unchecked)
 
     def closeEvent(self, event):
         if self.worker:
@@ -803,12 +1035,12 @@ def start_autosave(window):
     path = window.channel_map.path.with_name("oturum.json")
     if path.exists():
         answer = QMessageBox.question(
-            window, "Kurtarma", "Uygulama düzgün kapanmamış. Önceki oturum geri yüklensin mi?")
+            window, tr("Kurtarma"), tr("Uygulama düzgün kapanmamış. Önceki oturum geri yüklensin mi?"))
         if answer == QMessageBox.Yes:
             try:
                 window.restore_session(json.loads(path.read_text(encoding="utf-8")))
             except (OSError, ValueError, KeyError, TypeError) as e:
-                window.show_error(f"Oturum okunamadı: {e}")
+                window.show_error(tr("Oturum okunamadı: {e}", e=e))
     window.autosave_path = path
     timer = QTimer(window)
     timer.timeout.connect(window.autosave)
@@ -817,17 +1049,18 @@ def start_autosave(window):
 
 def parse_args(argv):
     parser = argparse.ArgumentParser(prog="olcum-analiz")
-    parser.add_argument("--layout", help="toplu rapor için layout dosyası")
-    parser.add_argument("--batch", help="ölçüm klasörü (arayüzsüz çalışır)")
-    parser.add_argument("--out", help="rapor klasörü")
+    parser.add_argument("--layout", help=tr("toplu rapor için layout dosyası"))
+    parser.add_argument("--batch", help=tr("ölçüm klasörü (arayüzsüz çalışır)"))
+    parser.add_argument("--out", help=tr("rapor klasörü"))
     parser.add_argument("--smoke", action="store_true")
     args, rest = parser.parse_known_args(argv)
     if args.batch and not (args.layout and args.out):
-        parser.error("--batch için --layout ve --out gerekir")
+        parser.error(tr("--batch için --layout ve --out gerekir"))
     return args, rest
 
 
 def main():
+    i18n.load()
     args, rest = parse_args(sys.argv[1:])
     if args.batch:
         try:
@@ -835,12 +1068,19 @@ def main():
         except (OSError, ValueError) as e:
             # windowed exe'de konsol yok; neden dosyaya yazılır
             Path(args.out).mkdir(parents=True, exist_ok=True)
-            (Path(args.out) / "rapor_gunlugu.txt").write_text(f"HATA: {e}\n", encoding="utf-8")
+            (Path(args.out) / "rapor_gunlugu.txt").write_text(tr("HATA: {e}", e=e) + "\n", encoding="utf-8")
             return 2
         return 1 if errors else 0
     app = QApplication(sys.argv[:1] + rest)
+    translator = QTranslator(app)
+    if translator.load(f"qtbase_{i18n.language}", QLibraryInfo.path(QLibraryInfo.TranslationsPath)):
+        app.installTranslator(translator)
     window = MainWindow()
     window.show()
+    if args.smoke:
+        i18n.language = "en"  # iki dil yolu da paketli exe'de yüklenebilsin
+        MainWindow().close()
+        i18n.language = "tr"
     if not args.smoke:
         start_autosave(window)
     if args.smoke:

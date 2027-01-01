@@ -5,6 +5,7 @@ import traceback
 import numpy as np
 
 from . import core
+from .i18n import tr
 
 HELP = """# Kullanılabilenler: np, files (dosya adları)
 # x, y = channel("Devir")            kanal verisi (file=1: ikinci dosya)
@@ -28,7 +29,7 @@ def run(code, sources):
         x = last_x.get(file) if x is None else x
         y = np.asarray(y, dtype=np.float64)
         if x is None or y.ndim != 1 or len(x) != len(y):
-            raise ValueError("add(): y tek boyutlu ve x ile aynı uzunlukta olmalı.")
+            raise ValueError(tr("add(): y tek boyutlu ve x ile aynı uzunlukta olmalı."))
         added.append((file, str(name), np.asarray(x, dtype=np.float64), y, str(unit)))
 
     def echo(*args, sep=" ", end="\n"):

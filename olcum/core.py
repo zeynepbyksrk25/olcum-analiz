@@ -16,6 +16,7 @@ import pyarrow.csv as pacsv
 import pyarrow.parquet as pq
 
 from . import formula
+from .i18n import tr
 
 MDF_SUFFIXES = {".mf4", ".mdf", ".dat"}
 TABLE_SUFFIXES = {".csv", ".txt", ".xlsx", ".parquet"}
@@ -79,8 +80,8 @@ class ChannelMap:
 def find_channel(source, name) -> Channel:
     matches = [c for c in source.channels if c.alias == name] or [c for c in source.channels if c.name == name]
     if len(matches) != 1:
-        problem = "bulunamadı" if not matches else "birden çok kez var"
-        raise ValueError(f"'{name}' kanalı {problem}: {source.path.name}")
+        problem = tr("bulunamadı") if not matches else tr("birden çok kez var")
+        raise ValueError(tr("'{name}' kanalı {problem}: {file}", name=name, problem=problem, file=source.path.name))
     return matches[0]
 
 
@@ -110,7 +111,7 @@ def _compute(source, text, unit):
 def add_channel(source, name, x, y, unit=""):
     name = name.strip()
     if not name or any(name in (c.name, c.alias) for c in source.channels):
-        raise ValueError(f"Yeni kanal için kullanılmayan bir ad verin: '{name}'")
+        raise ValueError(tr("Yeni kanal için kullanılmayan bir ad verin: '{name}'", name=name))
     channel = Channel(name, unit, ("calc", name))
     source.computed[name] = (x, y)
     source.channels.append(channel)
@@ -159,13 +160,13 @@ def export(source, channels, path):
     path = Path(path)
     suffix = path.suffix.lower()
     if suffix not in (".csv", ".xlsx", ".parquet"):
-        raise ValueError("Uzantı .csv, .xlsx veya .parquet olmalı.")
+        raise ValueError(tr("Uzantı .csv, .xlsx veya .parquet olmalı."))
     if path.resolve() == source.path.resolve():
-        raise ValueError("Kaynak dosyanın üzerine yazılamaz.")
+        raise ValueError(tr("Kaynak dosyanın üzerine yazılamaz."))
     x_name = getattr(source, "x_name", None)
     channels = [c for c in channels if c.key != x_name]
     if not channels:
-        raise ValueError("Dışa aktarılacak kanal yok.")
+        raise ValueError(tr("Dışa aktarılacak kanal yok."))
     base_x = read(source, channels[0])[0]
     names = [x_name or ("Zaman" if isinstance(source, MdfSource) else "Satır")]
     units, columns = [x_unit(source)], [base_x]
@@ -191,7 +192,7 @@ def export(source, channels, path):
             from openpyxl import Workbook
 
             if table.num_rows > EXCEL_MAX_ROWS - 2:
-                raise ValueError("Excel en çok 1 048 574 satır alır; CSV veya Parquet seçin.")
+                raise ValueError(tr("Excel en çok 1 048 574 satır alır; CSV veya Parquet seçin."))
             book = Workbook(write_only=True)
             sheet = book.create_sheet("Veri")
             sheet.append(names)
@@ -266,7 +267,7 @@ def column_names(path, options: CsvOptions):
     else:
         rows = list(csv.reader(_read_lines(path, options.encoding, needed), delimiter=options.delimiter))
     if len(rows) < needed:
-        raise ValueError(f"Dosyada {needed} başlık satırı yok.")
+        raise ValueError(tr("Dosyada {n} başlık satırı yok.", n=needed))
     rows = rows[options.header_row - 1 :]
     names = []
     for i, raw in enumerate(rows[0], 1):
@@ -303,7 +304,7 @@ def excel_to_parquet(path, options: CsvOptions) -> Path:
             data = []
             for number, row in chunk:
                 if any(v is not None for v in row[len(names) :]):
-                    raise ValueError(f"Satır {number}: başlıktan fazla sütun var.")
+                    raise ValueError(tr("Satır {n}: başlıktan fazla sütun var.", n=number))
                 row = list(row[: len(names)])
                 if any(v is not None for v in row):  # boş satırlar atlanır
                     data.append((number, row + [None] * (len(names) - len(row))))
@@ -331,7 +332,7 @@ def excel_to_parquet(path, options: CsvOptions) -> Path:
                     except (pa.ArrowException, TypeError, ValueError):
                         wanted = (int, float) if pa.types.is_floating(field.type) else datetime
                         bad = next(n for n, row in data if row[i] is not None and not isinstance(row[i], wanted))
-                        raise ValueError(f"Satır {bad}, '{field.name}': beklenmeyen değer türü.") from None
+                        raise ValueError(tr("Satır {n}, '{name}': beklenmeyen değer türü.", n=bad, name=field.name)) from None
                 writer.write_batch(pa.record_batch(arrays, schema=schema))
             if not chunk:
                 break
@@ -386,7 +387,7 @@ def csv_to_parquet(path, options: CsvOptions) -> Path:
 def _to_float(values, name):
     values = np.asarray(values)
     if values.ndim != 1 or values.dtype.kind not in "biuf":
-        raise ValueError(f"'{name}' sayısal bir kanal değil.")
+        raise ValueError(tr("'{name}' sayısal bir kanal değil.", name=name))
     return values.astype(np.float64, copy=False)
 
 
