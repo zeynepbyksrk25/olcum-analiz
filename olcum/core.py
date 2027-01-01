@@ -91,6 +91,8 @@ def find_channel(source, name) -> Channel:
 
 
 def x_unit(source) -> str:
+    if isinstance(source, ArraySource):
+        return source.x_unit
     if isinstance(source, MdfSource):
         return "s"
     return next((c.unit for c in source.channels if c.name == source.x_name), "")
@@ -173,7 +175,7 @@ def export(source, channels, path):
     if not channels:
         raise ValueError(tr("Dışa aktarılacak kanal yok."))
     base_x = read(source, channels[0])[0]
-    names = [x_name or ("Zaman" if isinstance(source, MdfSource) else "Satır")]
+    names = [x_name or ("Zaman" if isinstance(source, (MdfSource, ArraySource)) else "Satır")]
     units, columns = [x_unit(source)], [base_x]
     for channel in channels:
         x, y = read(source, channel)
@@ -431,7 +433,7 @@ class CsvSource:
         pass
 
 
-def _text(comment):
+def plain_text(comment):
     """MDF4 açıklaması XML olabilir; yalnız <TX> metni alınır (XML ayrıştırıcı kullanılmaz)."""
     comment = (comment or "").strip()
     if comment.startswith("<"):
@@ -453,12 +455,12 @@ class MdfSource:
         for g, group in enumerate(self._mdf.groups):
             master = self._mdf.masters_db.get(g)
             info = group.channel_group
-            title = _text(getattr(info, "acq_name", "") or getattr(info, "comment", ""))
+            title = plain_text(getattr(info, "acq_name", "") or getattr(info, "comment", ""))
             title = f"{g + 1}. {title}" if title else tr("Grup {n}", n=g + 1)
             for i, ch in enumerate(group.channels):
                 if i != master:
                     unit = ch.unit or getattr(ch.conversion, "unit", "")
-                    self.channels.append(Channel(ch.name, unit, (g, i), group=title, description=_text(ch.comment)))
+                    self.channels.append(Channel(ch.name, unit, (g, i), group=title, description=plain_text(ch.comment)))
 
     def read(self, channel: Channel):
         group, index = channel.key
@@ -469,3 +471,129 @@ class MdfSource:
 
     def close(self):
         self._mdf.close()
+
+
+class ArraySource:
+    """Belleğe tümüyle okunan kaynak: MAT dosyaları ve okuyucu eklentileri."""
+
+    def __init__(self, path, signals, x_unit="s"):
+        """signals: (ad, birim, x, y) dizisi."""
+        self.path = Path(path)
+        self.x_unit = x_unit
+        self.channels, self._data = [], {}
+        self.computed, self.formulas = {}, {}
+        for i, (name, unit, x, y) in enumerate(signals):
+            name, base, n = str(name), str(name), 2
+            while any(c.name == name for c in self.channels):
+                name, n = f"{base} ({n})", n + 1
+            x, y = _to_float(x, name), _to_float(y, name)
+            if len(x) != len(y):
+                raise ValueError(tr("'{name}' için x ve y uzunluğu farklı.", name=name))
+            self.channels.append(Channel(name, str(unit), ("data", i)))
+            self._data[("data", i)] = (x, y)
+        if not self.channels:
+            raise ValueError(tr("Dosyada sayısal kanal yok."))
+
+    def read(self, channel: Channel):
+        return self._data[channel.key]
+
+    def close(self):
+        pass
+
+
+TIME_NAMES = ("time", "t", "zaman")
+
+
+def read_mat(path) -> ArraySource:
+    """MATLAB v4-v7 dosyası. Her sayısal vektör bir kanaldır; aynı uzunluktaki time/t/zaman X ekseni olur."""
+    from scipy.io import loadmat  # yavaş yüklenir
+
+    try:
+        content = loadmat(path, squeeze_me=True, struct_as_record=False)
+    except NotImplementedError:
+        raise ValueError(tr("MATLAB v7.3 okunamıyor; MATLAB'da -v7 ile kaydedin.")) from None
+    vectors = {}
+
+    def collect(name, value):
+        if hasattr(value, "_fieldnames"):
+            for field in value._fieldnames:
+                collect(f"{name}.{field}", getattr(value, field))
+        elif isinstance(value, np.ndarray) and value.ndim == 1 and value.dtype.kind in "biuf" and value.size > 1:
+            vectors[name] = value
+
+    for name, value in content.items():
+        if not name.startswith("__"):
+            collect(name, value)
+    times = [v for n, v in vectors.items() if n.rsplit(".", 1)[-1].lower() in TIME_NAMES]
+    signals = []
+    for name, values in vectors.items():
+        if name.rsplit(".", 1)[-1].lower() in TIME_NAMES:
+            continue
+        x = next((t for t in times if len(t) == len(values)), np.arange(len(values)))
+        signals.append((name, "", x, values))
+    return ArraySource(path, signals, "s" if times else "")
+
+
+def plugin_dir() -> Path:
+    base = os.environ.get("APPDATA") or Path.home() / ".config"
+    return Path(base) / "olcum-analiz" / "plugins"
+
+
+def plugins():
+    """Uzantı -> okuyucu. Eklenti: SUFFIXES = (".xyz",) ve read(path) -> [(ad, birim, x, y)].
+
+    Eklentiler tam Python yetkisiyle çalışır; yalnız kullanıcının kendi klasöründen yüklenir.
+    Bozuk eklenti atlanır, nedeni PLUGIN_ERRORS'a yazılır.
+    """
+    readers = {}
+    PLUGIN_ERRORS.clear()
+    for file in sorted(plugin_dir().glob("*.py")):
+        try:
+            space = {"__name__": file.stem, "__file__": str(file)}
+            exec(compile(file.read_text(encoding="utf-8"), str(file), "exec"), space)
+            for suffix in space["SUFFIXES"]:
+                readers[suffix.lower()] = space["read"]
+        except Exception as e:
+            PLUGIN_ERRORS.append(f"{file.name}: {e}")
+    return readers
+
+
+PLUGIN_ERRORS = []
+
+
+def suffixes():
+    return MDF_SUFFIXES | TABLE_SUFFIXES | {".mat"} | set(plugins())
+
+
+def is_table(path):
+    """CSV ayarları isteyen dosya mı (eklenti aynı uzantıyı üstlenmediyse)."""
+    suffix = Path(path).suffix.lower()
+    return suffix in TABLE_SUFFIXES and suffix not in plugins()
+
+
+def guess_x(names):
+    """İlk sütun zaman gibi adlandırılmışsa X ekseni odur."""
+    return names[0] if names and any(k in names[0].lower() for k in ("time", "zaman", "süre")) else None
+
+
+def open_auto(path):
+    """Soru sormadan açar (klasör izleme, arayüzsüz script): tablo ayarları ve X ekseni tahmin edilir."""
+    if not is_table(path):
+        return open_file(path)
+    options = guess_options(path)
+    return CsvSource(path, options, guess_x(column_names(path, options)[0]))
+
+
+def open_file(path, options: CsvOptions | None = None, x_name=None):
+    """Uzantıya göre kaynak açar. Tablo dosyasında ayar verilmezse tahmin edilir."""
+    suffix = Path(path).suffix.lower()
+    readers = plugins()
+    if suffix in readers:
+        return ArraySource(path, readers[suffix](path))
+    if suffix in MDF_SUFFIXES:
+        return MdfSource(path)
+    if suffix == ".mat":
+        return read_mat(path)
+    if suffix in TABLE_SUFFIXES:
+        return CsvSource(path, options or guess_options(path), x_name)
+    raise ValueError(tr("Desteklenmeyen dosya türü: {suffix}", suffix=suffix))

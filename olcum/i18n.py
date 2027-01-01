@@ -16,20 +16,34 @@ def _settings():
     return Path(base) / "olcum-analiz" / "ayarlar.json"
 
 
+def _read():
+    try:
+        data = json.loads(_settings().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def setting(key):
+    return _read().get(key)
+
+
+def set_setting(key, value):
+    path = _settings()
+    data = {**_read(), key: value}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
 def load():
     global language
-    try:
-        chosen = json.loads(_settings().read_text(encoding="utf-8"))["language"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return
+    chosen = setting("language")
     if chosen in LANGUAGES:
         language = chosen
 
 
 def save(chosen):
-    path = _settings()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"language": chosen}), encoding="utf-8")
+    set_setting("language", chosen)
 
 
 def tr(text, **values):
@@ -236,4 +250,146 @@ EN = {
     'Önceki değeri tut': 'Hold previous value',
     'En yakın örnek': 'Nearest sample',
     'Farklı eksene hizalarken': 'When aligning to another axis',
+    'Emisyon: kuru → yaş': 'Emissions: dry → wet',
+    'Emisyon: NOx kütle debisi': 'Emissions: NOx mass flow',
+    'Emisyon: NOx özgül': 'Emissions: brake-specific NOx',
+    'Emisyon: NOx ppm → mg/m³ (0 °C)': 'Emissions: NOx ppm → mg/m³ (0 °C)',
+    'Emisyon: gaz gecikmesi': 'Emissions: gas delay',
+    'eksik': 'missing',
+    'düşük': 'low',
+    'yüksek': 'high',
+    'donmuş': 'frozen',
+    'Vuruntu': 'Knock',
+    'Frekans analizi için eşit aralıklı, artan eksen ve en az 16 örnek gerekir.': 'Frequency analysis needs an evenly spaced, increasing axis and at least 16 samples.',
+    'Frekans analizi eksik değer (NaN) içeren kanala uygulanamaz.': 'Frequency analysis cannot be applied to a channel with missing values (NaN).',
+    'Order analizi için devir her örnekte pozitif olmalı.': 'Order analysis needs a positive speed at every sample.',
+    'Order analizi için en az {n} devir gerekir.': 'Order analysis needs at least {n} revolutions.',
+    '{d}. derece için en az {n} farklı X değeri gerekir.': 'Degree {d} needs at least {n} distinct X values.',
+    '{d}. derece yüzey için ölçüm noktaları yetersiz.': 'Not enough measurement points for a degree {d} surface.',
+    'Kural satırı {n} geçersiz: {line}': 'Rule line {n} is invalid: {line}',
+    'Tema': 'Theme',
+    'Tema değişikliği uygulamayı yeniden açınca geçerli olur.': 'The theme change takes effect after restarting the application.',
+    'Ölçüm dosyaları ({patterns});;Tüm dosyalar (*)': 'Measurement files ({patterns});;All files (*)',
+    'paralel iş sayısı': 'number of parallel jobs',
+    'rapor biçimi': 'report format',
+    'arayüzsüz çalıştırılacak Python script': 'Python script to run without the interface',
+    'script için ölçüm dosyaları': 'measurement files for the script',
+    '--script için --out gerekir': '--script requires --out',
+    'Bağlı seçim açık: grafikte bir noktaya tıklayın.': 'Linked selection on: click a point in a chart.',
+    'Bağlı seçim kapalı.': 'Linked selection off.',
+    'Rapor şablonu…': 'Report template…',
+    'Rapor şablonunu kaldır': 'Remove report template',
+    'Ölçüm kataloğu…': 'Measurement catalogue…',
+    'Klasör izle / durdur…': 'Watch folder / stop…',
+    'Ortak kütüphane…': 'Shared library…',
+    'Kanal ara': 'Find channel',
+    'Sonraki panel': 'Next panel',
+    'Harita (contour / 3D)…': 'Map (contour / 3D)…',
+    'Bağlı seçim aç / kapat': 'Toggle linked selection',
+    'Açık tema': 'Light theme',
+    'Koyu tema': 'Dark theme',
+    'FFT…': 'FFT…',
+    'Spektrogram…': 'Spectrogram…',
+    'Order analizi…': 'Order analysis…',
+    'Eğri uydurma…': 'Curve fitting…',
+    'Kalite kontrol…': 'Quality check…',
+    'Yanma analizi…': 'Combustion analysis…',
+    'Çıktı biçimi': 'Output format',
+    'Paralel iş sayısı': 'Parallel jobs',
+    'Yüklenemeyen eklentiler:': 'Plugins that could not be loaded:',
+    'Geçerli bir rapor şablonu değil: {name}': 'Not a valid report template: {name}',
+    'açıklama': 'description',
+    'Açı kanalı °KA olarak artan ve en çok 10° adımlı olmalı.': 'The angle channel must increase in °CA with steps of at most 10°.',
+    'Veride tam (720°) çevrim yok.': 'The data has no complete (720°) cycle.',
+    'Vuruntu için örnekleme hızı yetersiz: {rate} Hz': 'Sampling rate too low for knock analysis: {rate} Hz',
+    'Motor ölçüleri geçersiz.': 'Invalid engine dimensions.',
+    'Desteklenmeyen dosya türü: {suffix}': 'Unsupported file type: {suffix}',
+    'Dosyada sayısal kanal yok.': 'The file has no numeric channel.',
+    "MATLAB v7.3 okunamıyor; MATLAB'da -v7 ile kaydedin.": 'MATLAB v7.3 cannot be read; save with -v7 in MATLAB.',
+    "'{name}' için x ve y uzunluğu farklı.": "x and y of '{name}' differ in length.",
+    'Satır {n} öncesinde duruldu': 'Paused before line {n}',
+    'Durma satırları, ör. 3, 7 (boş: hata ayıklama yok)': 'Breakpoint lines, e.g. 3, 7 (empty: no debugging)',
+    'İzlenecek ifadeler, ; ile ayrılır': 'Watch expressions, separated by ;',
+    'Değişken': 'Variable',
+    'Değer': 'Value',
+    'Adım (F10)': 'Step (F10)',
+    'Devam (F5)': 'Continue (F5)',
+    'Durdur': 'Stop',
+    'Durma satırları tam sayı olmalı.': 'Breakpoint lines must be integers.',
+    'Ölçüm raporu': 'Measurement report',
+    'Hesap sürümü: {v}': 'Calculation version: {v}',
+    '{name}: Excel sınırı nedeniyle ilk {n} örnek yazıldı.': '{name}: only the first {n} samples were written due to the Excel limit.',
+    'Durduruldu.': 'Stopped.',
+    'Spektrogram': 'Spectrogram',
+    'Order analizi': 'Order analysis',
+    'Eğri uydurma': 'Curve fitting',
+    'Harita (contour / 3D)': 'Map (contour / 3D)',
+    'Kalite kontrol': 'Quality check',
+    'Yanma analizi': 'Combustion analysis',
+    '{n} çevrim, IMEP COV = %{cov}': '{n} cycles, IMEP COV = {cov}%',
+    'Ölçüm kataloğu': 'Measurement catalogue',
+    'Rapor şablonu': 'Report template',
+    'Rapor şablonu yüklendi.': 'Report template loaded.',
+    'Kütüphane: {root}': 'Library: {root}',
+    'Bu analiz zaman ekseni ister; eksen birimi: {unit}': 'This analysis needs a time axis; axis unit: {unit}',
+    'Sinyal': 'Signal',
+    'Bulgu': 'Finding',
+    'Başlangıç': 'Start',
+    'Bitiş': 'End',
+    'Örnek': 'Samples',
+    'Katalog taranıyor': 'Scanning catalogue',
+    'Tarih': 'Date',
+    'Meta veri': 'Metadata',
+    'Ara: motor, test no, tarih…  (çift tıkla aç)': 'Search: engine, test no, date…  (double-click to open)',
+    'Klasör izleme durduruldu.': 'Folder watching stopped.',
+    'İzlenecek klasör': 'Folder to watch',
+    'İzleniyor: {folder} (durdurmak için menüyü yeniden seçin)': 'Watching: {folder} (select the menu again to stop)',
+    'Ortak kütüphane klasörü': 'Shared library folder',
+    'Sürüm': 'Version',
+    'Yayımlayan': 'Published by',
+    'Not': 'Note',
+    'Aç / uygula': 'Open / apply',
+    'Dosya yayımla…': 'Publish file…',
+    'Hesapları yayımla…': 'Publish calculations…',
+    'Klasörü değiştir…': 'Change folder…',
+    "Geçersiz sayı: '{text}'": "Invalid number: '{text}'",
+    'Devir (1/min)': 'Speed (1/min)',
+    'Frekans [Hz]': 'Frequency [Hz]',
+    'Genlik – {name}': 'Amplitude – {name}',
+    'Zaman [s]': 'Time [s]',
+    'Polinom derecesi': 'Polynomial degree',
+    'X (ör. devir)': 'X (e.g. speed)',
+    'Y (ör. tork)': 'Y (e.g. torque)',
+    'Z (harita değeri)': 'Z (map value)',
+    'Görünüm': 'View',
+    'Yüzey uydurma derecesi': 'Surface fit degree',
+    'Tam yük eğrisini çiz': 'Draw full load curve',
+    'Harita için aynı doğru üzerinde olmayan en az 4 (X, Y) noktası gerekir.': 'A map needs at least 4 (X, Y) points that are not on one line.',
+    'Kurallar\n(kanal; min; max; donma süresi)\n* = tüm kanallar': 'Rules\n(channel; min; max; frozen duration)\n* = all channels',
+    '{n} bulgu': '{n} findings',
+    'Silindir basıncı': 'Cylinder pressure',
+    'Krank açısı (0 = ateşleme ÜÖN)': 'Crank angle (0 = firing TDC)',
+    'Çap [mm]': 'Bore [mm]',
+    'Strok [mm]': 'Stroke [mm]',
+    'Biyel boyu [mm]': 'Connecting rod length [mm]',
+    'Sıkıştırma oranı': 'Compression ratio',
+    'Emme AÖN referans basıncı [bar] (boş: düzeltme yok)': 'Intake BDC reference pressure [bar] (empty: no correction)',
+    'ÜÖN kayması düzeltmesi [°KA]': 'TDC offset correction [°CA]',
+    'Devir [1/min] (vuruntu için; boş: yok)': 'Speed [1/min] (for knock; empty: none)',
+    'Vuruntu eşiği [bar]': 'Knock threshold [bar]',
+    'Çevrim': 'Cycle',
+    'Alındı: {name}': 'Imported: {name}',
+    'Formül dosyası okunamadı: {name}': 'Could not read formula file: {name}',
+    'Seçili dosyada hesap yok.': 'The selected file has no calculations.',
+    'Yayımla': 'Publish',
+    'Genlik': 'Amplitude',
+    'en büyük hata': 'max error',
+    'Ölçüm noktaları': 'Measurement points',
+    'Yayımlanacak dosya': 'File to publish',
+    '3D yüzey': '3D surface',
+    'yok (üçgenleme)': 'none (triangulation)',
+    'Tam yük eğrisi': 'Full load curve',
+    "Basınç birimi bar'a çevrilemiyor: {unit}": 'Cannot convert the pressure unit to bar: {unit}',
+    'Alınamadı: {name}: {e}': 'Could not import: {name}: {e}',
+    'Bu dosya türü kütüphaneden açılamaz: {name}': 'This file type cannot be opened from the library: {name}',
 }

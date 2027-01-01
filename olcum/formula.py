@@ -15,6 +15,11 @@ TEMPLATES = [  # (ad, formül, hedef birim)
     ("BSFC", "[Yakit]/(2*pi*[Devir]*[Tork])", "g/kWh"),
     ("Efektif verim", '2*pi*[Devir]*[Tork]/([Yakit]*q(42.6, "MJ/kg"))', "%"),
     ("BMEP (4 zamanlı, 2 litre)", '4*pi*[Tork]/q(2.0, "l")', "bar"),
+    ("Emisyon: kuru → yaş", "[NOx_kuru]*(1-[H2O])", "ppm"),
+    ("Emisyon: NOx kütle debisi", 'q(0.001586, "g/kg/ppm")*[NOx]*[Egzoz_debi]', "g/h"),
+    ("Emisyon: NOx özgül", 'q(0.001586, "g/kg/ppm")*[NOx]*[Egzoz_debi]/[Guc]', "g/kWh"),
+    ("Emisyon: NOx ppm → mg/m³ (0 °C)", '[NOx]*q(46.01, "g/mol")/q(22.414, "l/mol")', "mg/m^3"),
+    ("Emisyon: gaz gecikmesi", 'delay([NOx], q(1.5, "s"))', ""),
 ]
 
 
@@ -111,7 +116,7 @@ FUNCTIONS = {
     "abs": (1, np.abs), "sqrt": (1, np.sqrt), "exp": (1, np.exp), "log": (1, np.log),
     "log10": (1, np.log10), "sin": (1, np.sin), "cos": (1, np.cos), "tan": (1, np.tan),
     "min": (2, np.minimum), "max": (2, np.maximum), "where": (3, np.where),
-    "cumsum": (1, np.cumsum), "keep": (2, None), "movavg": (2, None), "movstd": (2, None),
+    "cumsum": (1, np.cumsum), "delay": (2, None), "keep": (2, None), "movavg": (2, None), "movstd": (2, None),
     "lowpass": (2, None), "highpass": (2, None), "bandpass": (3, None), "ddt": (1, None), "integral": (1, None), "q": (2, None),
 }
 BINARY = {
@@ -223,6 +228,16 @@ def evaluate(text, channels, unit=""):
             if name == "movstd":
                 return _movstd(y, params[0])
             return _butter(name, y, params, base_x, x_unit)
+        if name == "delay":  # analizör gecikmesi: t+d anındaki ölçüm t anına aittir
+            y, shift = Q(args[0]), Q(args[1])
+            base = Q(base_x, parse_unit(x_unit))
+            if np.ndim(shift.magnitude) != 0 or np.ndim(y.magnitude) != 1:
+                raise ValueError(tr("{name}() ayarları sabit sayı olmalı.", name=name))
+            if not np.all(np.diff(base_x) >= 0):
+                raise ValueError(tr("'{name}' ekseni artan değil, hizalanamaz.", name=name))
+            # birimsiz süre saniye sayılır
+            shift = shift.magnitude if shift.dimensionless else shift.to(base.units if not base.dimensionless else "s").magnitude
+            return Q(np.interp(base_x + shift, base_x, y.magnitude, left=np.nan, right=np.nan), y.units)
         if name in ("ddt", "integral"):
             fn = _derivative if name == "ddt" else _integral
             return fn(Q(args[0]), Q(base_x, parse_unit(x_unit)))

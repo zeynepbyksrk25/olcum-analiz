@@ -43,6 +43,24 @@ def check_style(style):
     assert re.fullmatch(r"#[0-9a-fA-F]{6}", color) and line in LINE_STYLES and 0 < float(width) <= 5
 
 
+def check_template(template):
+    """Rapor şablonu: {"company", "title", "logo" (resim yolu), "fields": {ad: değer}}."""
+    assert set(template) <= {"company", "title", "logo", "fields"}
+    assert all(isinstance(template.get(k, ""), str) for k in ("company", "title", "logo"))
+    assert all(isinstance(v, str) for v in template.get("fields", {}).values())
+
+
+def load_template(path):
+    try:
+        template = json.loads(Path(path).read_text(encoding="utf-8"))
+        check_template(template)
+    except (ValueError, TypeError, AttributeError, AssertionError):
+        raise ValueError(tr("Geçerli bir rapor şablonu değil: {name}", name=Path(path).name)) from None
+    if logo := template.get("logo"):  # göreli logo yolu şablonun klasörüne göredir
+        template["logo"] = str(Path(path).resolve().parent / logo)
+    return template
+
+
 def check_settings(settings):
     """Panel ayarları: başlık, eksen adı, Y sınırları, limit çizgileri ve notlar."""
     assert set(settings) <= {"title", "ylabel", "ymin", "ymax", "limits", "notes"}
@@ -70,6 +88,7 @@ def load(path):
             core.CsvOptions(**data["csv"])
         assert all(isinstance(n, str) for key in ("plots", "right") for panel in data.get(key, []) for n in panel)
         assert isinstance(data.get("dock", ""), str)
+        check_template(data.get("template", {}))
         for styles in data.get("styles", []):
             for style in styles.values():
                 check_style(style)
@@ -85,8 +104,8 @@ def load(path):
 
 def open_source(path, data, channel_map):
     """Dosyayı layout'taki CSV ayarlarıyla (yoksa tahminle) açar ve kanal eşlemesini uygular."""
-    if Path(path).suffix.lower() in core.MDF_SUFFIXES:
-        source = core.MdfSource(path)
+    if not core.is_table(path):
+        source = core.open_file(path)
     else:
         options = core.CsvOptions(**data["csv"]) if data["csv"] else core.guess_options(path)
         source = core.CsvSource(path, options, data["x_name"])

@@ -100,7 +100,7 @@ class CsvDialog(QDialog):
             return  # hata içe aktarırken gösterilir
         for name in names:
             self.x_axis.addItem(name, name)
-        if names and any(k in names[0].lower() for k in ("time", "zaman", "süre")):
+        if core.guess_x(names):
             self.x_axis.setCurrentIndex(1)
 
 
@@ -175,7 +175,11 @@ class ScriptDialog(QDialog):
         buttons.addButton(tr("Kapat"), QDialogButtonBox.RejectRole).clicked.connect(self.reject)
         self.run_button.clicked.connect(self.run)
         box = QVBoxLayout(self)
+        self.breakpoints = QLineEdit(placeholderText=tr("Durma satırları, ör. 3, 7 (boş: hata ayıklama yok)"))
+        self.watches = QLineEdit(placeholderText=tr("İzlenecek ifadeler, ; ile ayrılır"))
         box.addWidget(self.editor, 3)
+        box.addWidget(self.breakpoints)
+        box.addWidget(self.watches)
         box.addWidget(self.output, 1)
         box.addWidget(buttons)
 
@@ -188,8 +192,48 @@ class ScriptDialog(QDialog):
             self.run_button.setEnabled(True)
             self.output.setPlainText(text + self.window.add_script_channels(added))
 
+        try:
+            lines = [int(v) for v in self.breakpoints.text().replace(",", " ").split()]
+        except ValueError:
+            self.run_button.setEnabled(True)
+            self.window.show_error(tr("Durma satırları tam sayı olmalı."))
+            return
+        if lines:  # hata ayıklama arayüz iş parçacığında çalışır ki durma penceresi açılabilsin
+            watches = [w.strip() for w in self.watches.text().split(";") if w.strip()]
+            self.window._set_busy(True, tr("Script çalışıyor"))
+            try:
+                result = script.run(code, sources, script.Debugger(lines, self.pause, watches))
+            finally:
+                self.window._set_busy(False)
+            done(result)
+            return
         self.window._run(tr("Script çalışıyor"), lambda: script.run(code, sources), done,
                          failed=lambda: self.run_button.setEnabled(True))
+
+    def pause(self, line, values):
+        """Durma penceresi: "step", "continue" veya "stop". Kapatmak durdurur."""
+        dialog = QDialog(self)
+        dialog.setWindowTitle(tr("Satır {n} öncesinde duruldu", n=line))
+        dialog.resize(640, 400)
+        table = QTableWidget(len(values), 2)
+        table.setHorizontalHeaderLabels([tr("Değişken"), tr("Değer")])
+        table.horizontalHeader().setStretchLastSection(True)
+        for row, (name, value) in enumerate(values.items()):
+            table.setItem(row, 0, QTableWidgetItem(name))
+            table.setItem(row, 1, QTableWidgetItem(value))
+        buttons = QDialogButtonBox()
+        dialog.action = "stop"
+        for text, action, key in ((tr("Adım (F10)"), "step", "F10"), (tr("Devam (F5)"), "continue", "F5"),
+                                  (tr("Durdur"), "stop", "Shift+F5")):
+            button = buttons.addButton(text, QDialogButtonBox.ActionRole)
+            button.setShortcut(key)
+            button.clicked.connect(lambda _=False, a=action: (setattr(dialog, "action", a), dialog.accept()))
+        box = QVBoxLayout(dialog)
+        box.addWidget(QLabel(self.editor.toPlainText().splitlines()[line - 1].strip()))
+        box.addWidget(table)
+        box.addWidget(buttons)
+        dialog.exec()
+        return dialog.action
 
     def open_file(self):
         path, _ = QFileDialog.getOpenFileName(self, tr("Script aç"), "", "Python (*.py)")

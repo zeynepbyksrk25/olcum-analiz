@@ -1,5 +1,6 @@
 """Kullanıcı scriptleri. Tam Python yetkisiyle çalışır: yalnız kullanıcı "Çalıştır" deyince."""
 
+import bdb
 import traceback
 
 import numpy as np
@@ -14,7 +15,42 @@ HELP = """# Kullanılabilenler: np, files (dosya adları)
 """
 
 
-def run(code, sources):
+class Debugger(bdb.Bdb):
+    """Durma satırlarında ve adım adım ilerlerken pause(satır, değişkenler) çağırır.
+
+    pause "step", "continue" veya "stop" döndürür.
+    """
+
+    def __init__(self, breakpoints, pause, watches=()):
+        super().__init__()
+        self.lines, self.pause, self.watches = set(breakpoints), pause, watches
+        self.stepping = self.stopped = False
+
+    def user_line(self, frame):
+        if frame.f_code.co_filename != "<script>" or not (self.stepping or frame.f_lineno in self.lines):
+            return
+        values = {k: _short(v) for k, v in frame.f_locals.items() if not k.startswith("__") and k not in _API}
+        for expression in self.watches:  # kullanıcının kendi izleme ifadeleri
+            try:
+                values[expression] = _short(eval(expression, frame.f_globals, frame.f_locals))
+            except Exception as e:
+                values[expression] = f"! {e}"
+        action = self.pause(frame.f_lineno, values)
+        if action == "stop":
+            self.stopped = True  # quitting her çalıştırma sonunda True olur
+            self.set_quit()
+        self.stepping = action == "step"
+
+
+def _short(value):
+    text = repr(value)
+    return text if len(text) <= 200 else text[:197] + "..."
+
+
+_API = ("np", "files", "channel", "add", "print")
+
+
+def run(code, sources, debugger=None):
     """(çıktı metni, eklenecek kanallar) döndürür. Kaynakları değiştirmez."""
     output, added, last_x = [], [], {}
 
@@ -37,7 +73,14 @@ def run(code, sources):
 
     namespace = {"np": np, "files": [s.path.name for s in sources], "channel": channel, "add": add, "print": echo}
     try:
-        exec(compile(code, "<script>", "exec"), namespace)
+        compiled = compile(code, "<script>", "exec")
+        if debugger:
+            debugger.run(compiled, namespace)
+            if debugger.stopped:
+                output.append(tr("Durduruldu.") + "\n")
+                added = []
+        else:
+            exec(compiled, namespace)
     except Exception:
         output.append(traceback.format_exc(limit=-3))
         added = []  # yarım sonuç eklenmez

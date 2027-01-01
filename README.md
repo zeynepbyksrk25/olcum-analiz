@@ -26,6 +26,45 @@ Test ve ölçüm verisini açıp görselleştiren Windows masaüstü uygulaması
 - İmleçler A/B (Ctrl+I), görünen aralığın istatistiği, XY / saçılım / histogram, sağ Y ekseni
 - Uygulama düzgün kapanmazsa sonraki açılışta oturum geri yüklenebilir
 
+## İkinci sürüm (P2)
+
+| İş | Nerede |
+| --- | --- |
+| MATLAB `.mat` (v4–v7) açma | `Dosya → Aç` |
+| FFT, spektrogram, order analizi | `Hesap` menüsü (eksen birimsizse saniye sayılır) |
+| Eğri uydurma (1–6. derece) ve hata raporu | `Hesap → Eğri uydurma` |
+| Contour / 3D harita, yüzey uydurma, tam yük eğrisi | `Grafik → Harita` |
+| Kalite kontrol: aralık, donmuş sinyal, eksik değer | `Hesap → Kalite kontrol`, satır: `kanal; min; max; donma süresi` |
+| Yanma: IMEP, PMEP, Pmax, dp/dθ, MFB10/50/90, COV, vuruntu | `Hesap → Yanma analizi` |
+| Emisyon: kuru/yaş, kütle debisi, birim, gaz gecikmesi | `Yeni hesap` şablonları, `delay([k], q(1.5,"s"))` |
+| Bağlı seçim (tıklanan an diğer grafiklerde) | `Ctrl+L` |
+| Rapor: PowerPoint, Word, Excel; logo ve başlık bloğu | Rapor kaydet; `Dosya → Rapor şablonu` |
+| Ölçüm kataloğu | `Ctrl+K`; ek meta veri `<dosya>.meta.json` |
+| Klasör izleme (yeni dosyayı otomatik alır) | `Dosya → Klasör izle` |
+| Ortak, sürümlü kütüphane | `Ctrl+B` |
+| Script hata ayıklama | Script penceresinde durma satırları |
+| Açık/koyu tema, renk körlüğüne uygun palet | `Grafik` menüsü |
+
+Yanma analizinde basınç birimsizse bar sayılır; açı 0° = ateşleme ÜÖN. Isı salımı tek bölgelidir (γ = 1,32).
+NOx şablonlarındaki 0,001586 katsayısı dizel ham egzoz içindir; başka yakıt veya gaz için değiştirin.
+
+Rapor şablonu (`*.template.json`):
+
+```json
+{"company": "Kurum", "title": "Motor testi", "logo": "logo.png", "fields": {"Motor": "K9", "Test no": "42"}}
+```
+
+Okuyucu eklentisi (`%APPDATA%\olcum-analiz\plugins\ad.py`). Eklenti tam yetkiyle çalışır: yalnız güvendiğiniz kodu koyun.
+
+```python
+SUFFIXES = (".xyz",)
+
+def read(path):
+    return [("Devir", "rpm", x, y)]  # (ad, birim, x, y)
+```
+
+ASAM ATF/ODS henüz okunmuyor.
+
 ## Formül işlevleri
 
 | İşlev | Örnek |
@@ -44,6 +83,13 @@ olcum-analiz.exe --layout duzen.layout.json --batch C:\olcumler --out C:\raporla
 ```
 
 Çıkış kodu: 0 başarılı, 1 bazı dosyalar hatalı veya eksik, 2 işlem başlamadı.
+`--jobs 4` paralel iş sayısı, `--format pdf|png|svg|pptx|docx|xlsx` rapor biçimi.
+
+Arayüzsüz script (eklenen kanallar parquet, çıktı `script_gunlugu.txt`):
+
+```
+olcum-analiz.exe --script hesap.py --input a.mf4 b.csv --out C:\sonuc
+```
 
 ## Kurulum (Windows)
 
