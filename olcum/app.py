@@ -1315,6 +1315,7 @@ def smoke_test(window):
     """Paketlenmiş exe'nin CSV ve MDF okuyup çizebildiğini doğrular (CI kullanır)."""
     import tempfile
 
+    import h5py  # noqa: F401  MATLAB v7.3 okuyucusu pakete girmiş olmalı
     from asammdf import MDF, Signal as MdfSignal
 
     with tempfile.TemporaryDirectory() as tmp:

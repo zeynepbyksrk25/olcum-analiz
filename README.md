@@ -30,7 +30,7 @@ Test ve ölçüm verisini açıp görselleştiren Windows masaüstü uygulaması
 
 | İş | Nerede |
 | --- | --- |
-| MATLAB `.mat` (v4–v7) açma | `Dosya → Aç` |
+| MATLAB `.mat` (v4–v7.3) açma | `Dosya → Aç` |
 | FFT, spektrogram, order analizi | `Hesap` menüsü (eksen birimsizse saniye sayılır) |
 | Eğri uydurma (1–6. derece) ve hata raporu | `Hesap → Eğri uydurma` |
 | Contour / 3D harita, yüzey uydurma, tam yük eğrisi | `Grafik → Harita` |

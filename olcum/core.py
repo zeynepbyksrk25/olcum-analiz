@@ -501,17 +501,43 @@ class ArraySource:
         pass
 
 
-TIME_NAMES = ("time", "t", "zaman")
+TIME_NAME = re.compile(r"(time|zaman|t)(_s|_sec)?", re.IGNORECASE)
+
+
+def _is_time(name):
+    return TIME_NAME.fullmatch(name.rsplit(".", 1)[-1]) is not None
+
+
+def _mat73(path):
+    """v7.3 (HDF5) dosyasındaki sayısal diziler: {"ad" veya "yapi.alan": dizi}."""
+    import h5py  # yavaş yüklenir
+
+    found = {}
+
+    def walk(group, prefix):
+        for name, item in group.items():
+            kind = item.attrs.get("MATLAB_class", b"")
+            if name.startswith("#"):  # MATLAB'ın iç başvuru tablosu
+                continue
+            if isinstance(item, h5py.Group):
+                if kind == b"struct" and "MATLAB_sparse" not in item.attrs:
+                    walk(item, f"{prefix}{name}.")
+            elif kind != b"char" and "MATLAB_empty" not in item.attrs and item.dtype.kind in "biuf":
+                found[prefix + name] = np.squeeze(item[()])
+
+    with h5py.File(path, "r") as file:
+        walk(file, "")
+    return found
 
 
 def read_mat(path) -> ArraySource:
-    """MATLAB v4-v7 dosyası. Her sayısal vektör bir kanaldır; aynı uzunluktaki time/t/zaman X ekseni olur."""
+    """MATLAB v4-v7.3 dosyası. Her sayısal vektör bir kanaldır; aynı uzunluktaki time/t/zaman X ekseni olur."""
     from scipy.io import loadmat  # yavaş yüklenir
 
     try:
         content = loadmat(path, squeeze_me=True, struct_as_record=False)
-    except NotImplementedError:
-        raise ValueError(tr("MATLAB v7.3 okunamıyor; MATLAB'da -v7 ile kaydedin.")) from None
+    except NotImplementedError:  # v7.3
+        content = _mat73(path)
     vectors = {}
 
     def collect(name, value):
@@ -524,10 +550,10 @@ def read_mat(path) -> ArraySource:
     for name, value in content.items():
         if not name.startswith("__"):
             collect(name, value)
-    times = [v for n, v in vectors.items() if n.rsplit(".", 1)[-1].lower() in TIME_NAMES]
+    times = [v for n, v in vectors.items() if _is_time(n)]
     signals = []
     for name, values in vectors.items():
-        if name.rsplit(".", 1)[-1].lower() in TIME_NAMES:
+        if _is_time(name):
             continue
         x = next((t for t in times if len(t) == len(values)), np.arange(len(values)))
         signals.append((name, "", x, values))

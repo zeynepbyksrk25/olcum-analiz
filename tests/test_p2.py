@@ -53,6 +53,26 @@ def test_mat_plugin_and_auto_open(tmp_path):
     assert core.open_auto(data_file(tmp_path)).x_name == "time"
 
 
+def test_mat_v73(tmp_path):
+    import h5py
+
+    path = tmp_path / "v73.mat"
+    with h5py.File(path, "w", userblock_size=512) as file:
+        for name, data, kind in (("Time_s", np.arange(4.0)[None], "double"), ("n", np.arange(4.0)[None] * 2, "double"),
+                                 ("ad", np.array([[65, 66, 67, 68]], np.uint16), "char")):
+            file.create_dataset(name, data=data).attrs["MATLAB_class"] = np.bytes_(kind)
+        group = file.create_group("s")
+        group.attrs["MATLAB_class"] = np.bytes_("struct")
+        group.create_dataset("p", data=np.ones((4, 1))).attrs["MATLAB_class"] = np.bytes_("double")
+    with open(path, "r+b") as file:  # MATLAB başlığı: scipy sürümü buradan anlar
+        file.write(b"MATLAB 7.3 MAT-file".ljust(124) + b"\x00\x02IM")
+    source = core.open_file(path)
+    assert [c.name for c in source.channels] == ["n", "s.p"] and core.x_unit(source) == "s"
+    x, y = core.read(source, source.channels[0])
+    np.testing.assert_array_equal(x, np.arange(4))
+    np.testing.assert_array_equal(y, np.arange(4) * 2)
+
+
 def test_frequency_fit_quality():
     t = np.arange(4096) / 1000
     frequency, amplitude = analysis.spectrum(t, 3 * np.sin(2 * np.pi * 125 * t))

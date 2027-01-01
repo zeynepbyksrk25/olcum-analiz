@@ -305,7 +305,6 @@ EN = {
     'Motor ölçüleri geçersiz.': 'Invalid engine dimensions.',
     'Desteklenmeyen dosya türü: {suffix}': 'Unsupported file type: {suffix}',
     'Dosyada sayısal kanal yok.': 'The file has no numeric channel.',
-    "MATLAB v7.3 okunamıyor; MATLAB'da -v7 ile kaydedin.": 'MATLAB v7.3 cannot be read; save with -v7 in MATLAB.',
     "'{name}' için x ve y uzunluğu farklı.": "x and y of '{name}' differ in length.",
     'Satır {n} öncesinde duruldu': 'Paused before line {n}',
     'Durma satırları, ör. 3, 7 (boş: hata ayıklama yok)': 'Breakpoint lines, e.g. 3, 7 (empty: no debugging)',
