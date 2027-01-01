@@ -2,6 +2,7 @@
 
 import csv
 import hashlib
+import html
 import itertools
 import json
 import os
@@ -39,6 +40,9 @@ class Channel:
     unit: str
     key: object  # CSV: sütun adı, MDF: (grup, indeks), hesap: ("calc", ad)
     alias: str = ""  # eşleme tablosundaki standart ad
+    group: str = ""  # MDF kanal grubu
+    description: str = ""
+    interp: str = "linear"  # başka eksene hizalanırken: linear, previous, nearest
 
     @property
     def label(self):
@@ -62,7 +66,8 @@ class ChannelMap:
     def apply(self, channel: Channel) -> Channel:
         entry = self.entries.get(channel.name, {})
         # Dosyadaki birim hiçbir zaman ezilmez; yalnız boşsa doldurulur.
-        return replace(channel, alias=entry.get("alias", ""), unit=channel.unit or entry.get("unit", ""))
+        return replace(channel, alias=entry.get("alias", ""), unit=channel.unit or entry.get("unit", ""),
+                       interp=entry.get("interp", "linear"))
 
     def set(self, name, field, value):
         entry = self.entries.setdefault(name, {})
@@ -104,7 +109,7 @@ def _compute(source, text, unit):
     inputs = {}
     for used in formula.parse(text)[1]:
         channel = find_channel(source, used)
-        inputs[used] = (*read(source, channel), channel.unit, x_unit(source))
+        inputs[used] = (*read(source, channel), channel.unit, x_unit(source), channel.interp)
     return formula.evaluate(text, inputs, unit)
 
 
@@ -172,7 +177,7 @@ def export(source, channels, path):
     units, columns = [x_unit(source)], [base_x]
     for channel in channels:
         x, y = read(source, channel)
-        columns.append(formula.align(base_x, x, y, channel.label))
+        columns.append(formula.align(base_x, x, y, channel.label, channel.interp))
         name, n = channel.label, 2
         while name in names:
             name, n = f"{channel.label} ({n})", n + 1
@@ -426,6 +431,15 @@ class CsvSource:
         pass
 
 
+def _text(comment):
+    """MDF4 açıklaması XML olabilir; yalnız <TX> metni alınır (XML ayrıştırıcı kullanılmaz)."""
+    comment = (comment or "").strip()
+    if comment.startswith("<"):
+        found = re.search(r"<TX>(.*?)</TX>", comment, re.S)
+        comment = html.unescape(found.group(1)).strip() if found else ""
+    return comment
+
+
 class MdfSource:
     """MDF 3/4. asammdf yalnız istenen kanalı okur, bu yüzden önbellek gerekmez."""
 
@@ -438,10 +452,13 @@ class MdfSource:
         self.channels = []
         for g, group in enumerate(self._mdf.groups):
             master = self._mdf.masters_db.get(g)
+            info = group.channel_group
+            title = _text(getattr(info, "acq_name", "") or getattr(info, "comment", ""))
+            title = f"{g + 1}. {title}" if title else tr("Grup {n}", n=g + 1)
             for i, ch in enumerate(group.channels):
                 if i != master:
                     unit = ch.unit or getattr(ch.conversion, "unit", "")
-                    self.channels.append(Channel(ch.name, unit, (g, i)))
+                    self.channels.append(Channel(ch.name, unit, (g, i), group=title, description=_text(ch.comment)))
 
     def read(self, channel: Channel):
         group, index = channel.key

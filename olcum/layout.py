@@ -4,7 +4,9 @@ Layout dosyasında kod çalışmaz; formüller güvenli değerlendiriciden geçe
 """
 
 import json
+import math
 import os
+import re
 from dataclasses import asdict
 from pathlib import Path
 
@@ -15,7 +17,7 @@ VERSION = 1
 
 
 def build(panels, sources):
-    """panels: panel başına (kaynak, kanal) veya (kaynak, kanal, sağ_eksen) listesi."""
+    """panels: panel başına (kaynak, kanal[, sağ_eksen[, stil]]) listesi."""
     formulas = {}
     for source in sources:
         for name, (text, unit) in source.formulas.items():
@@ -29,7 +31,27 @@ def build(panels, sources):
         "formulas": list(formulas.values()),
         "plots": [list(dict.fromkeys(e[1].label for e in panel)) for panel in panels],
         "right": [list(dict.fromkeys(e[1].label for e in panel if len(e) > 2 and e[2])) for panel in panels],
+        "styles": [{e[1].label: e[3] for e in panel if len(e) > 3 and e[3]} for panel in panels],
     }
+
+
+LINE_STYLES = ("solid", "dash", "dot")
+
+
+def check_style(style):
+    color, line, width = style
+    assert re.fullmatch(r"#[0-9a-fA-F]{6}", color) and line in LINE_STYLES and 0 < float(width) <= 5
+
+
+def check_settings(settings):
+    """Panel ayarları: başlık, eksen adı, Y sınırları, limit çizgileri ve notlar."""
+    assert set(settings) <= {"title", "ylabel", "ymin", "ymax", "limits", "notes"}
+    assert all(isinstance(settings.get(k, ""), str) for k in ("title", "ylabel"))
+    assert all(math.isfinite(settings[k]) for k in ("ymin", "ymax") if settings.get(k) is not None)
+    for value, text in settings.get("limits", []):
+        assert math.isfinite(value) and isinstance(text, str)
+    for x, y, text in settings.get("notes", []):
+        assert math.isfinite(x) and math.isfinite(y) and isinstance(text, str)
 
 
 def save(data, path):
@@ -48,8 +70,15 @@ def load(path):
             core.CsvOptions(**data["csv"])
         assert all(isinstance(n, str) for key in ("plots", "right") for panel in data.get(key, []) for n in panel)
         assert isinstance(data.get("dock", ""), str)
+        for styles in data.get("styles", []):
+            for style in styles.values():
+                check_style(style)
+        for settings in data.get("panels", []):
+            check_settings(settings)
         assert all(isinstance(f[k], str) for f in data["formulas"] for k in ("name", "formula", "unit"))
-    except (KeyError, TypeError, AssertionError, json.JSONDecodeError, UnicodeDecodeError):
+    except (KeyError, TypeError, AttributeError, AssertionError, ValueError) as e:
+        if isinstance(e, ValueError) and str(e) == tr("Layout daha yeni bir sürümle kaydedilmiş."):
+            raise
         raise ValueError(tr("Geçerli bir layout dosyası değil: {name}", name=Path(path).name)) from None
     return data
 

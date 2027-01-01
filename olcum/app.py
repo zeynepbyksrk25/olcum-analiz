@@ -28,7 +28,18 @@ from PySide6.QtWidgets import (
 
 from . import __version__, core, formula, i18n, layout, report, script
 from .i18n import tr
-from .dialogs import ChartDialog, CsvDialog, FormulaDialog, ScriptDialog, StatsDialog, chart_window
+from .dialogs import (
+    ChartDialog,
+    CsvDialog,
+    CurveStyleDialog,
+    FormulaDialog,
+    PanelDialog,
+    ScriptDialog,
+    StatsDialog,
+    chart_window,
+    table_window,
+    value_window,
+)
 
 
 class Worker(QThread):
@@ -111,6 +122,7 @@ class MainWindow(QMainWindow):
         self.curves = {}  # (kaynak, kanal anahtarı) -> (panel, eğri)
         self.script_text = tr(script.HELP)
         self.right = set()  # sağ Y eksenindeki eğrilerin anahtarları
+        self.styles = {}  # anahtar -> kullanıcının seçtiği [renk, çizgi, kalınlık]
         self.cursor_x = None  # [A, B]; kapalıyken None
         self.cursor_lines = {}  # panel -> [A çizgisi, B çizgisi]
         self.charts = []
@@ -140,6 +152,8 @@ class MainWindow(QMainWindow):
             (tr("Standart ad ver…"), lambda: self.edit_mapping("alias")),
             (tr("Eksik birimi tanımla…"), lambda: self.edit_mapping("unit")),
             (tr("Sağ Y eksenine taşı / geri al"), self.toggle_right_axis),
+            (tr("Eğri stili…"), self.edit_style),
+            (tr("İnterpolasyon yöntemi…"), self.edit_interp),
         ):
             self.tree.addAction(QAction(text, self.tree, triggered=slot))
 
@@ -188,7 +202,8 @@ class MainWindow(QMainWindow):
             (tr("Etkin paneli kaldır"), "Ctrl+W", self.remove_panel),
             (tr("Grafiği temizle"), None, self.clear_plot),
             (tr("İmleçler A/B"), "Ctrl+I", self.toggle_cursors),
-            (tr("XY / histogram…"), None, self.new_chart),
+            (tr("XY / bar / tablo / değer…"), None, self.new_chart),
+            (tr("Panel ayarları…"), None, self.edit_panel),
         ])
         self._menu(tr("Hesap"), [(tr("Yeni hesap…"), "Ctrl+H", self.new_formula), (tr("Python script…"), "Ctrl+E", self.open_script),
                             (tr("İstatistik (görünen aralık)…"), None, self.show_stats)])
@@ -225,6 +240,7 @@ class MainWindow(QMainWindow):
     def add_panel(self):
         with self._holding():
             plot = Panel(self)
+            plot.settings, plot.extras = {}, []
             plot.scene().sigMouseClicked.connect(lambda _, p=plot: self.activate(p))
             dock = self.docks[plot] = PanelDock(self, plot)
             self.plots.append(plot)
@@ -292,7 +308,7 @@ class MainWindow(QMainWindow):
 
     def drop_channels(self, plot, items):
         """Sürüklenen kanalları bu panele çizer; başka paneldeyse taşır."""
-        wanted = [i for i in items if i.parent() and (e := self.curves.get(self._key(i)), not e or e[0] is not plot)[1]]
+        wanted = [i for i in items if i.data(0, Qt.UserRole) is not None and (e := self.curves.get(self._key(i)), not e or e[0] is not plot)[1]]
         if not wanted or not self.tree.isEnabled():
             return
         jobs = [(item, *item.data(0, Qt.UserRole)) for item in wanted]
@@ -314,13 +330,16 @@ class MainWindow(QMainWindow):
     # shortcut: formül, eşleme ve yakınlaştırma geri alınmaz; gerekirse komut tabanlı geçmişe geç.
     def _snapshot(self):
         panels = [
-            [(key, key in self.right, curve.opts["pen"]) for key, (plot, curve) in self.curves.items() if plot is p]
+            [(key, key in self.right, curve.opts["pen"], self.styles.get(key))
+             for key, (plot, curve) in self.curves.items() if plot is p]
             for p in self.plots
         ]
         places = [(self.docks[p].y(), self.docks[p].x()) for p in self.plots]
         order = tuple(sorted(range(len(places)), key=places.__getitem__))
-        signature = (tuple(tuple(sorted((str(k), r) for k, r, _ in panel)) for panel in panels), order)
-        return signature, panels, self.dock_state()
+        settings = [dict(p.settings) for p in self.plots]
+        signature = (tuple(tuple(sorted((str(k), r, str(st)) for k, r, _, st in panel)) for panel in panels),
+                     order, json.dumps(settings, sort_keys=True))
+        return signature, panels, self.dock_state(), settings
 
     @contextmanager
     def _holding(self):
@@ -355,9 +374,9 @@ class MainWindow(QMainWindow):
     def _step(self, source_stack, target_stack):
         if not source_stack or not self.tree.isEnabled():
             return
-        _, panels, state = snapshot = source_stack[-1]
+        _, panels, state, settings = snapshot = source_stack[-1]
         items = {self._key(item): item for item in self._items()}
-        keys = [key for panel in panels for key, _, _ in panel if key in items]
+        keys = [key for panel in panels for key, *_ in panel if key in items]
 
         def load():
             return {k: core.read(self.sources[k[0]], items[k].data(0, Qt.UserRole)[1]) for k in keys}
@@ -379,11 +398,13 @@ class MainWindow(QMainWindow):
                 self.tree.blockSignals(False)
                 for plot, panel in zip(self.plots, panels):
                     self.plot = plot
-                    for key, right, pen in panel:
+                    for key, right, pen, style in panel:
                         if key in data:
+                            self._set_style(key, style)
                             self._draw(key[0], items[key].data(0, Qt.UserRole)[1], *data[key], right, pen)
                             self._check_silently(items[key])
                 self.restore_docks(state)
+                self._set_panels(settings)
                 self.activate(self.plots[-1])
             finally:
                 self._held -= 1
@@ -404,12 +425,14 @@ class MainWindow(QMainWindow):
         for item in self._items():
             if entry := self.curves.get(self._key(item)):
                 index, channel = item.data(0, Qt.UserRole)
-                panels[self.plots.index(entry[0])].append((self.sources[index], channel, entry[1], self._key(item) in self.right))
+                panels[self.plots.index(entry[0])].append(
+                    (self.sources[index], channel, entry[1], self._key(item) in self.right, self.styles.get(self._key(item))))
         return panels
 
     def layout_data(self):
-        data = layout.build([[(s, c, r) for s, c, _, r in p] for p in self._panels()], self.sources)
+        data = layout.build([[(s, c, r, st) for s, c, _, r, st in p] for p in self._panels()], self.sources)
         data["dock"] = self.dock_state()
+        data["panels"] = [plot.settings for plot in self.plots]
         return data
 
     def save_layout(self, path=None):
@@ -427,7 +450,9 @@ class MainWindow(QMainWindow):
 
     def _current_index(self):
         current = self.tree.currentItem()
-        root = current.parent() or current if current else self.tree.topLevelItem(0)
+        root = current or self.tree.topLevelItem(0)
+        while root and root.parent():
+            root = root.parent()
         return self.tree.indexOfTopLevelItem(root)
 
     def apply_layout(self, path):
@@ -458,15 +483,19 @@ class MainWindow(QMainWindow):
                 self.clear_plot()
                 while len(self.plots) > 1:
                     self.remove_panel()
-                items = {root.child(i).data(0, Qt.UserRole)[1].key: root.child(i) for i in range(root.childCount())}
+                items = {self._key(i)[1]: i for i in self._items() if self._key(i)[0] == index}
                 for n, panel in enumerate(panels):
                     if n:
                         self.add_panel()
                     right = data.get("right", [])
+                    styles = data.get("styles", [])
                     for channel, (x, y) in panel:
+                        style = (styles[n] if n < len(styles) else {}).get(channel.label)
+                        self._set_style((index, channel.key), style)
                         self._draw(index, channel, x, y, channel.label in (right[n] if n < len(right) else []))
                         self._check_silently(items[channel.key])
                 self.restore_docks(data.get("dock"))
+                self._set_panels(data.get("panels", []))
             if errors:
                 header = tr("Layout eksik uygulandı. Eksik kanala sağ tıklayıp standart ad verebilirsiniz:")
                 self.show_error("\n".join([header, *errors]))
@@ -485,9 +514,10 @@ class MainWindow(QMainWindow):
         if not path:
             return
         panels = self._panels()
-        curves = [[(report.label(s, c), *curve.getOriginalDataset(), r) for s, c, curve, r in p] for p in panels]
+        curves = [[(report.label(s, c), *curve.getOriginalDataset(), r, st) for s, c, curve, r, st in p] for p in panels]
+        settings = [plot.settings for plot in self.plots]
         sources = list({id(s): s for p in panels for s, *_ in p}.values())
-        self._run(tr("Rapor yazılıyor"), lambda: report.render(curves, path, sources),
+        self._run(tr("Rapor yazılıyor"), lambda: report.render(curves, path, sources, settings),
                   lambda _: self.statusBar().showMessage(tr("Rapor kaydedildi: {path}", path=path)))
 
     def choose_batch(self):
@@ -593,10 +623,17 @@ class MainWindow(QMainWindow):
         self.sources.append(source)
         root = QTreeWidgetItem([source.path.name])
         root.setToolTip(0, str(source.path))
-        for channel in source.channels:
-            self._add_item(root, len(self.sources) - 1, channel)
         self.tree.addTopLevelItem(root)
+        groups = {}
+        if len({c.group for c in source.channels}) > 1:
+            for name in dict.fromkeys(c.group for c in source.channels if c.group):
+                groups[name] = QTreeWidgetItem([name])
+                root.addChild(groups[name])
+        for channel in source.channels:
+            self._add_item(groups.get(channel.group, root), len(self.sources) - 1, channel)
         root.setExpanded(True)
+        for node in groups.values():
+            node.setExpanded(True)
         self._filter(self.search.text())
 
     def _add_item(self, root, index, channel):
@@ -609,14 +646,21 @@ class MainWindow(QMainWindow):
     def _show_channel(self, item, index, channel):
         item.setText(0, channel.label)
         item.setText(1, channel.unit)
-        item.setToolTip(0, tr("Dosyadaki ad: {name}", name=channel.name))
+        tooltip = tr("Dosyadaki ad: {name}", name=channel.name)
+        item.setToolTip(0, f"{tooltip}\n{channel.description}" if channel.description else tooltip)
         item.setData(0, Qt.UserRole, (index, channel))
 
     def _items(self):
-        for r in range(self.tree.topLevelItemCount()):
-            root = self.tree.topLevelItem(r)
-            for i in range(root.childCount()):
-                yield root.child(i)
+        """Kanal öğeleri (dosya ve grup düğümleri hariç)."""
+        stack = [self.tree.topLevelItem(r) for r in reversed(range(self.tree.topLevelItemCount()))]
+        while stack:
+            node = stack.pop()
+            if node.data(0, Qt.UserRole) is not None:
+                yield node
+            stack.extend(node.child(i) for i in reversed(range(node.childCount())))
+
+    def _item(self, index, key):
+        return next(item for item in self._items() if self._key(item) == (index, key))
 
     def new_formula(self):
         if not self.sources or not self.tree.isEnabled():
@@ -637,7 +681,7 @@ class MainWindow(QMainWindow):
 
     def edit_mapping(self, field):
         item = self.tree.currentItem()
-        if not item or not item.parent():
+        if not item or item.data(0, Qt.UserRole) is None:
             return
         index, channel = item.data(0, Qt.UserRole)
         original = self.originals[index].get(channel.key)  # hesap kanalında yoktur
@@ -669,10 +713,11 @@ class MainWindow(QMainWindow):
             updated = self.channel_map.apply(original)
             channels = self.sources[index].channels
             channels[channels.index(channel)] = updated
-            item.setCheckState(0, Qt.Unchecked)  # eski etiketli eğri kaldırılır
+            if field != "interp":
+                item.setCheckState(0, Qt.Unchecked)  # eski etiketli eğri kaldırılır
             self._show_channel(item, index, updated)
             changed.add(index)
-        stale = [self.sources[i] for i in changed if field == "unit" and self.sources[i].formulas]
+        stale = [self.sources[i] for i in changed if field in ("unit", "interp") and self.sources[i].formulas]
         if stale:
             self._recalculate(stale)
 
@@ -693,12 +738,18 @@ class MainWindow(QMainWindow):
         self._run(tr("Hesaplar yenileniyor"), lambda: [e for s in sources for e in core.recalculate(s)], done)
 
     def _filter(self, text):
+        """Ad, birim, grup ve açıklamada arar; boş kalan grup gizlenir."""
         text = text.casefold()
+        for item in self._items():
+            channel = item.data(0, Qt.UserRole)[1]
+            haystack = f"{item.text(0)} {item.text(1)} {channel.group} {channel.description}"
+            item.setHidden(text not in haystack.casefold())
         for r in range(self.tree.topLevelItemCount()):
             root = self.tree.topLevelItem(r)
             for i in range(root.childCount()):
-                item = root.child(i)
-                item.setHidden(text not in f"{item.text(0)} {item.text(1)}".casefold())
+                node = root.child(i)
+                if node.data(0, Qt.UserRole) is None:
+                    node.setHidden(all(node.child(j).isHidden() for j in range(node.childCount())))
 
     def _toggle(self, item, column):
         data = item.data(0, Qt.UserRole)
@@ -726,14 +777,113 @@ class MainWindow(QMainWindow):
         if key in self.curves:
             return
         name = report.label(self.sources[index], channel)
-        if pen is None:
+        if key in self.styles:
+            pen = self._pen(self.styles[key])
+        elif pen is None:
             pen = pg.intColor(self.color_index)
             self.color_index += 1
         self.curves[key] = (self.plot, self._place(self.plot, name, pen, x, y, right))
         if right:
             self.right.add(key)
         self._relink()
+        self._apply_y(self.plot)
         self._refresh_cursors()
+
+    # --- eğri stili, panel ayarları, interpolasyon
+    @staticmethod
+    def _pen(style):
+        color, line, width = style
+        styles = {"solid": Qt.SolidLine, "dash": Qt.DashLine, "dot": Qt.DotLine}
+        return pg.mkPen(color, width=width, style=styles[line])
+
+    def _set_style(self, key, style):
+        if style:
+            self.styles[key] = list(style)
+        else:
+            self.styles.pop(key, None)
+
+    def set_style(self, key, style):
+        self._set_style(key, style)
+        self.curves[key][1].setPen(self._pen(style))
+        self._record()
+
+    def edit_style(self):
+        item = self.tree.currentItem()
+        if not item or item.data(0, Qt.UserRole) is None or self._key(item) not in self.curves:
+            self.show_error(tr("Önce grafikteki bir kanalı seçin."))
+            return
+        key = self._key(item)
+        pen = pg.mkPen(self.curves[key][1].opts["pen"])
+        current = self.styles.get(key) or [pen.color().name(), "solid", 1.0]
+        dialog = CurveStyleDialog(current, self)
+        if dialog.exec() == QDialog.Accepted:
+            self.set_style(key, dialog.style_value())
+
+    def edit_panel(self):
+        dialog = PanelDialog(self.plot.settings, self)
+        if dialog.exec() == QDialog.Accepted:
+            self.set_panel(self.plot, dialog.settings())
+
+    def set_panel(self, plot, settings):
+        self._apply_panel(plot, settings)
+        self._record()
+
+    def _set_panels(self, settings):
+        for n, plot in enumerate(self.plots):
+            self._apply_panel(plot, settings[n] if n < len(settings) else {})
+
+    def _apply_panel(self, plot, settings):
+        fixed = "ymin" in plot.settings or "ymax" in plot.settings
+        plot.settings = dict(settings)
+        for item in plot.extras:
+            plot.removeItem(item)
+        plot.extras = []
+        plot.setTitle(settings.get("title") or None)
+        plot.setLabel("left", settings.get("ylabel", ""))
+        plot.getAxis("left").showLabel(bool(settings.get("ylabel")))
+        for value, text in settings.get("limits", []):
+            line = pg.InfiniteLine(value, angle=0, pen=pg.mkPen("r", style=Qt.DashLine),
+                                   label=text.replace("{", "{{").replace("}", "}}") or None,
+                                   labelOpts={"position": 0.1, "color": "r"})
+            plot.extras.append(line)
+        for x, y, text in settings.get("notes", []):
+            note = pg.TextItem(text, anchor=(0, 1))
+            note.setPos(x, y)
+            plot.extras.append(note)
+        for item in plot.extras:
+            plot.addItem(item, ignoreBounds=True)
+        if fixed:
+            plot.enableAutoRange(y=True)
+        self._apply_y(plot)
+
+    def _apply_y(self, plot):
+        """Sabit Y sınırı; tek uç verilmişse diğeri veriden alınır."""
+        low, high = plot.settings.get("ymin"), plot.settings.get("ymax")
+        if low is None and high is None:
+            return
+        if low is None or high is None:
+            data = [curve.getOriginalDataset()[1] for key, (p, curve) in self.curves.items()
+                    if p is plot and key not in self.right]
+            data = [y[np.isfinite(y)] for y in data]
+            data = [y for y in data if y.size]
+            if low is None:
+                low = min([y.min() for y in data], default=high - 1)
+            if high is None:
+                high = max([y.max() for y in data], default=low + 1)
+        plot.setYRange(low, max(high, low + 1e-9), padding=0)
+
+    def edit_interp(self):
+        item = self.tree.currentItem()
+        if not item or item.data(0, Qt.UserRole) is None:
+            return
+        index, channel = item.data(0, Qt.UserRole)
+        if channel.key not in self.originals[index]:
+            return
+        methods = {tr("Doğrusal"): "linear", tr("Önceki değeri tut"): "previous", tr("En yakın örnek"): "nearest"}
+        current = list(methods.values()).index(channel.interp)
+        name, ok = QInputDialog.getItem(self, channel.name, tr("Farklı eksene hizalarken"), list(methods), current, False)
+        if ok:
+            self.set_mapping(channel.name, "interp", "" if methods[name] == "linear" else methods[name])
 
     @staticmethod
     def _right_axis(plot):
@@ -790,7 +940,7 @@ class MainWindow(QMainWindow):
 
     def toggle_right_axis(self):
         item = self.tree.currentItem()
-        if not item or not item.parent() or self._key(item) not in self.curves:
+        if not item or item.data(0, Qt.UserRole) is None or self._key(item) not in self.curves:
             self.show_error(tr("Önce grafikteki bir kanalı seçin."))
             return
         key = self._key(item)
@@ -800,6 +950,7 @@ class MainWindow(QMainWindow):
         self._unplace(plot, curve, right)
         self.curves[key] = (plot, self._place(plot, name, pen, *data, not right))
         self.right ^= {key}
+        self._apply_y(plot)
         self._refresh_cursors()
         self._record()
 
@@ -870,17 +1021,40 @@ class MainWindow(QMainWindow):
             self.open_chart(source, dialog.kind.currentData(), dialog.x.currentData(), dialog.y.currentData())
 
     def open_chart(self, source, kind, x_channel, y_channel):
+        index = self.sources.index(source)
+        plotted = [i.data(0, Qt.UserRole)[1] for i in self._items()
+                   if self._key(i) in self.curves and self._key(i)[0] == index]
+
+        def load_table():
+            base = core.read(source, x_channel)
+            columns = [(report.label(source, x_channel), base[1])]
+            for channel in [c for c in plotted if c.key != x_channel.key] or [y_channel]:
+                x, y = core.read(source, channel)
+                columns.append((report.label(source, channel),
+                                formula.align(base[0], x, y, channel.label, channel.interp)))
+            return columns
+
+        if kind == "table":
+            self._run(tr("Grafik hazırlanıyor"), load_table,
+                      lambda columns: self.charts.append(table_window(self, columns)))
+            return
+
         def load():
             base, x = core.read(source, x_channel)
             if kind == "histogram":
                 return x, None
+            if kind == "value":
+                return base, x
             other, y = core.read(source, y_channel)
-            return x, formula.align(base, other, y, y_channel.label)
+            return x, formula.align(base, other, y, y_channel.label, y_channel.interp)
 
         def done(data):
             try:
-                window = chart_window(self, kind, report.label(source, x_channel), data[0],
-                                      report.label(source, y_channel), data[1])
+                if kind == "value":
+                    window = value_window(self, report.label(source, x_channel), *data)
+                else:
+                    window = chart_window(self, kind, report.label(source, x_channel), data[0],
+                                          report.label(source, y_channel), data[1])
             except ValueError as e:
                 self.show_error(str(e))
                 return
@@ -916,8 +1090,11 @@ class MainWindow(QMainWindow):
                 "formulas": [[n, t, u] for n, (t, u) in source.formulas.items()],
             })
         order = {id(s): i for i, s in enumerate(self.sources)}
-        plots = [[[order[id(s)], c.label, r] for s, c, _, r in p] for p in self._panels()]
-        return {"sources": sources, "plots": plots, "dock": self.dock_state()}
+        panels = self._panels()
+        plots = [[[order[id(s)], c.label, r] for s, c, _, r, _ in p] for p in panels]
+        styles = [{f"{order[id(s)]}:{c.label}": st for s, c, _, _, st in p if st} for p in panels]
+        return {"sources": sources, "plots": plots, "styles": styles,
+                "panels": [plot.settings for plot in self.plots], "dock": self.dock_state()}
 
     def autosave(self):
         if not self.autosave_path or not self.sources or not self.tree.isEnabled():
@@ -970,17 +1147,26 @@ class MainWindow(QMainWindow):
                     if number not in indexes:
                         continue
                     index = indexes[number]
-                    source, root = self.sources[index], self.tree.topLevelItem(index)
+                    source = self.sources[index]
                     try:
                         channel = core.find_channel(source, label)
+                        styles = data.get("styles", [])
+                        style = (styles[n] if n < len(styles) else {}).get(f"{number}:{label}")
+                        if style:
+                            layout.check_style(style)
+                        self._set_style((index, channel.key), style)
                         self._draw(index, channel, *core.read(source, channel), right)
-                    except ValueError as e:
+                    except (ValueError, AssertionError) as e:
                         errors.append(str(e))
                         continue
-                    for i in range(root.childCount()):
-                        if root.child(i).data(0, Qt.UserRole)[1].key == channel.key:
-                            self._check_silently(root.child(i))
+                    self._check_silently(self._item(index, channel.key))
             self.restore_docks(data.get("dock"))
+            try:
+                for settings in data.get("panels", []):
+                    layout.check_settings(settings)
+                self._set_panels(data.get("panels", []))
+            except (AssertionError, TypeError, ValueError):
+                errors.append(tr("Panel ayarları okunamadı."))
             self._reset_history()
             if errors:
                 self.show_error("\n".join([tr("Oturum eksik geri yüklendi:"), *errors]))

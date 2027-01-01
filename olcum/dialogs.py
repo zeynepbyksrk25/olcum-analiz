@@ -4,29 +4,35 @@ from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtGui import QFontDatabase
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
+from PySide6.QtGui import QColor, QFontDatabase
 from PySide6.QtWidgets import (
     QCheckBox,
+    QColorDialog,
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QLabel,
     QLineEdit,
     QListWidget,
     QPlainTextEdit,
+    QPushButton,
     QSpinBox,
+    QTableView,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
 )
 
-from . import core, formula, script
+from . import core, formula, layout, script
 from .i18n import tr
 
 # shortcut: daha büyük saçılım seyreltilerek çizilir, yoğunluk haritası gerekirse değiştir.
 MAX_POINTS = 200_000
+MAX_BARS = 200
 
 
 class CsvDialog(QDialog):
@@ -210,11 +216,12 @@ class ScriptDialog(QDialog):
 class ChartDialog(QDialog):
     """XY çizgi, saçılım veya histogram için kanal seçimi."""
 
-    KINDS = (("Saçılım (scatter)", "scatter"), ("XY çizgi", "line"), ("Histogram", "histogram"))
+    KINDS = (("Saçılım (scatter)", "scatter"), ("XY çizgi", "line"), ("Histogram", "histogram"),
+             ("Çubuk (bar)", "bar"), ("Tablo", "table"), ("Tekil değer", "value"))
 
     def __init__(self, source, parent=None):
         super().__init__(parent)
-        self.setWindowTitle(tr("Yeni XY / histogram: {name}", name=source.path.name))
+        self.setWindowTitle(tr("Yeni grafik: {name}", name=source.path.name))
         self.kind = QComboBox()
         for name, key in self.KINDS:
             self.kind.addItem(tr(name), key)
@@ -225,9 +232,9 @@ class ChartDialog(QDialog):
         self.y.setCurrentIndex(min(1, self.y.count() - 1))
         form = QFormLayout(self)
         form.addRow(tr("Tür"), self.kind)
-        form.addRow(tr("X (histogramda değer)"), self.x)
+        form.addRow(tr("X (histogram ve tekil değerde kanal)"), self.x)
         form.addRow("Y", self.y)
-        self.kind.currentIndexChanged.connect(lambda: self.y.setEnabled(self.kind.currentData() != "histogram"))
+        self.kind.currentIndexChanged.connect(lambda: self.y.setEnabled(self.kind.currentData() not in ("histogram", "value")))
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -241,7 +248,17 @@ def chart_window(parent, kind, x_label, x, y_label=None, y=None):
     window.plot = pg.PlotWidget()
     window.plot.showGrid(x=True, y=True, alpha=0.3)
     window.plot.setLabel("bottom", x_label)
-    if kind == "histogram":
+    if kind == "bar":
+        window.setWindowTitle(f"{y_label} – {x_label}")
+        keep = np.isfinite(x) & np.isfinite(y)
+        x, y = x[keep], y[keep]
+        if not 0 < len(y) <= MAX_BARS:
+            raise ValueError(tr("Çubuk grafik 1 ile {n} arası değer alır; önce keep() ile ayıklayın.", n=MAX_BARS))
+        window.plot.addItem(pg.BarGraphItem(x=np.arange(len(y)), height=y, width=0.7, brush=(80, 140, 220)))
+        step = max(1, len(x) // 20)  # etiketler üst üste binmesin
+        window.plot.getAxis("bottom").setTicks([[(i, f"{x[i]:g}") for i in range(0, len(x), step)]])
+        window.plot.setLabel("left", y_label)
+    elif kind == "histogram":
         window.setWindowTitle(f"Histogram: {x_label}")
         values = x[np.isfinite(x)]
         if not values.size:
@@ -264,6 +281,151 @@ def chart_window(parent, kind, x_label, x, y_label=None, y=None):
     QVBoxLayout(window).addWidget(window.plot)
     window.show()
     return window
+
+
+def value_window(parent, label, x, y):
+    """Tekil değer göstergesi: son değer büyük, altında özet."""
+    summary = core.stats(x, y)
+    if not summary:
+        raise ValueError(tr("Histogram için sayısal değer yok."))
+    window = QDialog(parent)
+    window.setWindowTitle(label)
+    window.resize(360, 200)
+    window.value = QLabel(f"{y[np.isfinite(y)][-1]:.6g}", alignment=Qt.AlignCenter)
+    window.value.setStyleSheet("font-size: 56px; font-weight: bold")
+    box = QVBoxLayout(window)
+    box.addWidget(QLabel(label, alignment=Qt.AlignCenter))
+    box.addWidget(window.value)
+    text = "   ".join(f"{tr(k)}: {summary[k]:.6g}" for k in ("min", "ortalama", "maks"))
+    box.addWidget(QLabel(text, alignment=Qt.AlignCenter))
+    window.show()
+    return window
+
+
+class ColumnsModel(QAbstractTableModel):
+    """Dizileri kopyalamadan gösterir; yalnız görünen hücreler biçimlendirilir."""
+
+    def __init__(self, columns, parent=None):
+        super().__init__(parent)
+        self.columns = columns  # [(başlık, dizi)]
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.columns[0][1])
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.columns)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if role == Qt.DisplayRole:
+            return f"{self.columns[index.column()][1][index.row()]:.6g}"
+
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        if role == Qt.DisplayRole:
+            return self.columns[section][0] if orientation == Qt.Horizontal else section + 1
+
+
+def table_window(parent, columns):
+    window = QDialog(parent)
+    window.setWindowTitle(tr("Tablo"))
+    window.resize(720, 520)
+    window.view = QTableView()
+    window.view.setModel(ColumnsModel(columns, window))
+    QVBoxLayout(window).addWidget(window.view)
+    window.show()
+    return window
+
+
+class CurveStyleDialog(QDialog):
+    def __init__(self, style, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(tr("Eğri stili"))
+        color, line, width = style
+        self.color = QPushButton(color)
+        self.color.clicked.connect(self._pick)
+        self.line = QComboBox()
+        for name, key in zip(("Düz", "Kesikli", "Noktalı"), layout.LINE_STYLES):
+            self.line.addItem(tr(name), key)
+        self.line.setCurrentIndex(self.line.findData(line))
+        self.width = QDoubleSpinBox(minimum=0.5, maximum=5, singleStep=0.5, value=width)
+        form = QFormLayout(self)
+        form.addRow(tr("Renk"), self.color)
+        form.addRow(tr("Çizgi"), self.line)
+        form.addRow(tr("Kalınlık"), self.width)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def _pick(self):
+        color = QColorDialog.getColor(QColor(self.color.text()), self)
+        if color.isValid():
+            self.color.setText(color.name())
+
+    def style_value(self):
+        return [self.color.text(), self.line.currentData(), self.width.value()]
+
+
+def _number(text):
+    return float(text.strip().replace(",", "."))
+
+
+class PanelDialog(QDialog):
+    def __init__(self, settings, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(tr("Panel ayarları"))
+        self.title = QLineEdit(settings.get("title", ""))
+        self.ylabel = QLineEdit(settings.get("ylabel", ""))
+        self.ymin, self.ymax = (
+            QLineEdit("" if settings.get(k) is None else f"{settings[k]:g}", placeholderText=tr("otomatik"))
+            for k in ("ymin", "ymax")
+        )
+        self.limits = QPlainTextEdit("\n".join(f"{v:g}; {t}" for v, t in settings.get("limits", [])))
+        self.notes = QPlainTextEdit("\n".join(f"{x:g}; {y:g}; {t}" for x, y, t in settings.get("notes", [])))
+        self.error = QLabel(wordWrap=True)
+        self.error.setStyleSheet("color: #c00")
+        form = QFormLayout(self)
+        form.addRow(tr("Başlık"), self.title)
+        form.addRow(tr("Y ekseni adı"), self.ylabel)
+        form.addRow("Y min", self.ymin)
+        form.addRow("Y max", self.ymax)
+        form.addRow(tr("Limit çizgileri\n(değer; etiket)"), self.limits)
+        form.addRow(tr("Açıklamalar\n(x; y; metin)"), self.notes)
+        form.addRow(self.error)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def settings(self):
+        """Boş alanlar sözlüğe girmez; geçersiz girişte ValueError."""
+        result = {"title": self.title.text().strip(), "ylabel": self.ylabel.text().strip()}
+        for key, widget in (("ymin", self.ymin), ("ymax", self.ymax)):
+            if widget.text().strip():
+                result[key] = _number(widget.text())
+        if "ymin" in result and "ymax" in result and result["ymin"] >= result["ymax"]:
+            raise ValueError("ymin >= ymax")
+        result["limits"] = []
+        for line in filter(str.strip, self.limits.toPlainText().splitlines()):
+            value, _, text = line.partition(";")
+            result["limits"].append([_number(value), text.strip()])
+        result["notes"] = []
+        for line in filter(str.strip, self.notes.toPlainText().splitlines()):
+            x, y, text = line.split(";", 2)
+            result["notes"].append([_number(x), _number(y), text.strip()])
+        result = {k: v for k, v in result.items() if v not in ("", [])}
+        try:
+            layout.check_settings(result)
+        except AssertionError:
+            raise ValueError("nan/inf") from None
+        return result
+
+    def accept(self):
+        try:
+            self.settings()
+        except ValueError as e:
+            self.error.setText(tr("Geçersiz giriş: {e}", e=e))
+            return
+        super().accept()
 
 
 class StatsDialog(QDialog):

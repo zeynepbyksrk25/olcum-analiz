@@ -9,6 +9,10 @@ Test ve ölçüm verisini açıp görselleştiren Windows masaüstü uygulaması
 - Birden çok dosya, kanal arama, çizgi grafik, zoom ve kaydırma
 - Formülle yeni kanal (`Hesap → Yeni hesap`, Ctrl+H), birim kontrolü, motor hesabı şablonları
 - Kanala standart ad ve eksik birim tanımlama (kanala sağ tık)
+- Eğri stili (renk, çizgi, kalınlık) ve panel ayarları: başlık, Y ekseni adı ve sınırları, limit çizgileri, açıklamalar
+- XY, saçılım, histogram, çubuk grafik, tablo, tekil değer göstergesi
+- Farklı zaman tabanlarında kanal başına interpolasyon: doğrusal, önceki değer, en yakın
+- MDF kanal grupları; ad, birim, grup ve açıklamada arama
 - Sürükle-bırak paneller (ortak X ekseni): başlığından taşıyın, kenarından boyutlandırın, üst üste bırakınca sekme olur; kanal listesinden panele kanal sürükleyin
 - Geri al / yinele (Ctrl+Z, Ctrl+Y): panel ve grafik değişiklikleri (formül ve eşleme geri alınmaz)
 - Layout (panel yerleşimi dahil) kaydetme ve başka ölçüme uygulama

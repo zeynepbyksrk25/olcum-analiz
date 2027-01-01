@@ -39,13 +39,24 @@ def parse_unit(text):
         raise ValueError(tr("Birim tanınmadı: '{unit}'", unit=text)) from None
 
 
-def align(base_x, x, y, name):
-    """y'yi base_x eksenine doğrusal hizalar; aralık dışı NaN olur."""
+def align(base_x, x, y, name, method="linear"):
+    """y'yi base_x eksenine hizalar; aralık dışı NaN olur."""
     if np.array_equal(x, base_x):
         return y
     if not np.all(np.diff(x) >= 0):
         raise ValueError(tr("'{name}' ekseni artan değil, hizalanamaz.", name=name))
-    return np.interp(base_x, x, y, left=np.nan, right=np.nan)
+    if method == "linear":
+        return np.interp(base_x, x, y, left=np.nan, right=np.nan)
+    last = len(x) - 1
+    if method == "previous":  # son bilinen değer tutulur (vites, durum sinyali)
+        index = np.searchsorted(x, base_x, side="right") - 1
+    else:  # nearest
+        after = np.clip(np.searchsorted(x, base_x), 0, last)
+        before = np.clip(after - 1, 0, last)
+        index = np.where(base_x - x[before] <= x[after] - base_x, before, after)
+    result = np.asarray(y, dtype=np.float64)[np.clip(index, 0, last)]
+    result[(base_x < x[0]) | (base_x > x[-1])] = np.nan
+    return result
 
 
 def _butter(kind, y, cutoffs, x, x_unit):
@@ -172,11 +183,11 @@ def evaluate(text, channels, unit=""):
     """
     tree, names = parse(text)
     Q = registry().Quantity
-    base_x, _, _, x_unit = channels[names[0]]
+    base_x, _, _, x_unit, *_ = channels[names[0]]
     values = {"pi": np.pi, "nan": np.nan}
     for i, name in enumerate(names):
-        x, y, y_unit, _ = channels[name]
-        values[f"__c{i}"] = Q(align(base_x, x, y, name), parse_unit(y_unit))
+        x, y, y_unit, _, *method = channels[name]
+        values[f"__c{i}"] = Q(align(base_x, x, y, name, *method), parse_unit(y_unit))
 
     def walk(node):
         if isinstance(node, ast.Constant):
